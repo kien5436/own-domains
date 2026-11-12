@@ -170,7 +170,7 @@ The React dashboard uses Tailwind CSS and focused feature/component/hook modules
 ### Credits on About page
 - What to do: Add an About page showing app name, version, author (me), and home page (GitHub repo for now); link from dashboard footer/settings.
 - Files modified: `src/web/features/about/AboutPage.tsx` (new), `src/web/features/about/api.ts` (new), `src/web/app/App.tsx`, `src/web/app/routes.tsx` (if any), `src/shared/types.ts` (version type if needed), `package.json` (homepage/author metadata), tests under `tests/web/features/about/`.
-- Acceptance: About page reachable from footer/settings; displays app name, version, author, home page link, credits, third-party licenses; no management data exposed; tests pass.
+- Acceptance: About page reachable from footer/settings; displays app name, version, author, home page link; no management data exposed; tests pass.
 
 ### Auto-start at tray
 - What to do: Launch the desktop app minimized to the system tray on OS login; add a toggle in settings to enable/disable; respect OS startup settings on macOS/Linux/Windows.

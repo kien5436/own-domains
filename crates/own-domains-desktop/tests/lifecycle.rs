@@ -1,7 +1,7 @@
 use own_domains_desktop::bridge::BridgeError;
 use own_domains_desktop::lifecycle::{
-    DesktopLifecycle, LifecycleBackend, QUIT_MENU_ID, SHOW_MENU_ID, WindowActions,
-    handle_menu_action,
+    ABOUT_MENU_ID, APP_AUTHOR, APP_HOMEPAGE, DesktopLifecycle, LifecycleBackend, QUIT_MENU_ID,
+    SHOW_MENU_ID, WindowActions, about_credits, about_menu_label, app_version, handle_menu_action,
 };
 use std::sync::{Arc, Mutex};
 #[derive(Clone)]
@@ -69,6 +69,22 @@ fn unknown_menu_action_is_ignored() {
     let fake = Fake(Default::default(), false);
     assert!(handle_menu_action("unknown", fake.clone(), fake.clone()).is_none());
     assert!(fake.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn about_menu_action_has_stable_id_and_label() {
+    assert_eq!(ABOUT_MENU_ID, "about");
+    assert_eq!(about_menu_label(), "About Own Domains");
+}
+
+#[test]
+fn about_panel_names_the_author_and_home_page() {
+    assert_eq!(APP_AUTHOR, "Phạm Trung Kiên");
+    assert_eq!(APP_HOMEPAGE, "https://github.com/kien5436/own-domains");
+    assert_eq!(app_version(), "0.1.0");
+    assert!(!about_credits().contains('©'));
+    assert!(about_credits().contains(&format!("Author: {APP_AUTHOR}")));
+    assert!(about_credits().contains(&format!("Home page: {APP_HOMEPAGE}")));
 }
 
 #[test]

@@ -1,8 +1,10 @@
+#[cfg(not(target_os = "macos"))]
+use crate::lifecycle::about_menu_label;
 use crate::{
     bridge::{BridgeError, DesktopBridge, DesktopPaths},
     lifecycle::{
-        DesktopLifecycle, LifecycleBackend, QUIT_MENU_ID, SHOW_MENU_ID, WindowActions,
-        handle_menu_action,
+        ABOUT_MENU_ID, DesktopLifecycle, LifecycleBackend, QUIT_MENU_ID, SHOW_ABOUT_EVENT,
+        SHOW_MENU_ID, WindowActions, about_credits, app_version, handle_menu_action,
     },
     subscription::Subscriptions,
 };
@@ -18,7 +20,7 @@ use std::{
 use tauri::menu::{MenuBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{
     Emitter, Manager,
-    menu::{Menu, MenuItem},
+    menu::{AboutMetadata, Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
@@ -107,6 +109,12 @@ fn lifecycle_error(error: own_domains_client::LifecycleError) -> BridgeError {
 }
 fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
     let host = Host(app.clone());
+    if id == ABOUT_MENU_ID {
+        let _ = app.emit_to("main", SHOW_ABOUT_EVENT, ());
+        host.show();
+
+        return;
+    }
     let backend = host.clone();
     let window = host.clone();
     let id = id.to_string();
@@ -347,7 +355,16 @@ pub fn run() {
                     Some("CmdOrCtrl+Q"),
                 )?;
                 let app_menu = SubmenuBuilder::new(app, "Own Domains")
-                    .item(&PredefinedMenuItem::about(app, None, None)?)
+                    .item(&PredefinedMenuItem::about(
+                        app,
+                        None,
+                        Some(AboutMetadata {
+                            version: Some(app_version().to_string()),
+                            short_version: Some(String::new()),
+                            credits: Some(about_credits()),
+                            ..Default::default()
+                        }),
+                    )?)
                     .separator()
                     .item(&PredefinedMenuItem::hide(app, None)?)
                     .item(&PredefinedMenuItem::hide_others(app, None)?)
@@ -369,6 +386,13 @@ pub fn run() {
                         .items(&[&app_menu, &edit_menu])
                         .build()?,
                 )?;
+                app.on_menu_event(|app, event| dispatch_menu_action(app, event.id().as_ref()));
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let about =
+                    MenuItem::with_id(app, ABOUT_MENU_ID, about_menu_label(), true, None::<&str>)?;
+                app.set_menu(&Menu::with_items(app, &[&about])?)?;
                 app.on_menu_event(|app, event| dispatch_menu_action(app, event.id().as_ref()));
             }
             let show =

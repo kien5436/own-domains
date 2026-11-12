@@ -1,6 +1,22 @@
 use crate::bridge::BridgeError;
 pub const SHOW_MENU_ID: &str = "show";
 pub const QUIT_MENU_ID: &str = "quit";
+pub const ABOUT_MENU_ID: &str = "about";
+pub const SHOW_ABOUT_EVENT: &str = "show-about";
+pub const APP_AUTHOR: &str = "Phạm Trung Kiên";
+pub const APP_HOMEPAGE: &str = "https://github.com/kien5436/own-domains";
+
+pub fn about_menu_label() -> &'static str {
+    "About Own Domains"
+}
+
+pub fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+pub fn about_credits() -> String {
+    format!("Author: {APP_AUTHOR}\nHome page: {APP_HOMEPAGE}")
+}
 pub trait LifecycleBackend {
     fn start(&self) -> Result<(), BridgeError>;
     fn stop(&self) -> Result<(), BridgeError>;

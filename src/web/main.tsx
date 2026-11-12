@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { NativeApp } from './app/NativeApp';
 import { RuntimeStore } from './features/runtime/runtime-store';
 import { createNativeClient, listenDesktopErrors } from './lib/native-client';
@@ -12,4 +13,4 @@ import './styles/app.css';
 // store simply never connects and the shell renders its disconnected state.
 const store = new RuntimeStore(createNativeClient());
 
-createRoot(document.getElementById('root')!).render(<StrictMode><NativeApp onError={listenDesktopErrors} store={store} onStart={() => invoke('daemon_start')} onStop={() => invoke('daemon_stop')} onQuit={() => invoke('desktop_quit')} /></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode><NativeApp onError={listenDesktopErrors} onShowAbout={(handler) => listen('show-about', handler)} store={store} onStart={() => invoke('daemon_start')} onStop={() => invoke('daemon_stop')} onQuit={() => invoke('desktop_quit')} /></StrictMode>);

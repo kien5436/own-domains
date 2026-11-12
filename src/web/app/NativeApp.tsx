@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { BookOpen, LayoutDashboard, Play, Power, Settings as SettingsIcon, Square, Stethoscope } from 'lucide-react';
+import { BookOpen, Info, LayoutDashboard, Play, Power, Settings as SettingsIcon, Square, Stethoscope } from 'lucide-react';
 import { DomainForm } from '../features/domains/DomainForm';
 import { DomainTable } from '../features/domains/DomainTable';
 import logoDarkUrl from '../../../crates/own-domains-desktop/icons/icon.png';
 import logoLightUrl from '../assets/logo-light.png';
 import { DeviceInstructions } from '../features/setup/DeviceInstructions';
+import { AboutPage } from '../features/about/AboutPage';
 import { NetworkSettingsEditor } from '../features/setup/NetworkSettingsEditor';
 import { Notifications } from '../features/notifications/Notifications';
 import { ThemeSelector } from '../features/theme/ThemeSelector';
@@ -15,22 +16,25 @@ import { useTheme } from '../features/theme/use-theme';
 import type { RuntimeStore } from '../features/runtime/runtime-store';
 import { errorMessage } from '../lib/native-protocol';
 
-export function NativeApp({ store, onStart, onStop, onQuit, onError }: { store: RuntimeStore; onStart: () => Promise<void>; onStop: () => Promise<void>; onQuit: () => Promise<void>; onError?: (handler: (error: unknown) => void) => Promise<() => void> }) {
+export function NativeApp({ store, onStart, onStop, onQuit, onError, onShowAbout }: { store: RuntimeStore; onStart: () => Promise<void>; onStop: () => Promise<void>; onQuit: () => Promise<void>; onError?: (handler: (error: unknown) => void) => Promise<() => void>; onShowAbout?: (handler: () => void) => Promise<() => void> }) {
   const state = useRuntime(store);
   const { resolved } = useTheme();
   const logoUrl = 'dark' === resolved ? logoDarkUrl : logoLightUrl;
   const [actionError, setActionError] = useState('');
+  const [section, setSection] = useState('dashboard');
 
   useEffect(() => {
     let disposed = false;
-    let cleanup: (() => void) | undefined;
+    let errorCleanup: (() => void) | undefined;
+    let aboutCleanup: (() => void) | undefined;
 
-    void onError?.((error) => { if (!disposed) setActionError(errorMessage(error)); }).then((unlisten) => { if (disposed) unlisten(); else cleanup = unlisten; }).catch((error) => { if (!disposed) setActionError(errorMessage(error)); });
+    void onError?.((error) => { if (!disposed) setActionError(errorMessage(error)); }).then((unlisten) => { if (disposed) unlisten(); else errorCleanup = unlisten; }).catch((error) => { if (!disposed) setActionError(errorMessage(error)); });
 
-    return () => { disposed = true; cleanup?.() };
-  }, [onError]);
+    void onShowAbout?.(() => { if (!disposed) setSection('about'); }).then((unlisten) => { if (disposed) unlisten(); else aboutCleanup = unlisten; }).catch((error) => { if (!disposed) setActionError(errorMessage(error)); });
+
+    return () => { disposed = true; errorCleanup?.(); aboutCleanup?.() };
+  }, [onError, onShowAbout]);
   const [acting, setActing] = useState(false);
-  const [section, setSection] = useState('dashboard');
   const [dismissed, setDismissed] = useState<string[]>([]);
   const snapshot = state.snapshot;
   const revision = snapshot?.settings.revision ?? 0;
@@ -90,7 +94,7 @@ export function NativeApp({ store, onStart, onStop, onQuit, onError }: { store: 
   return <>
     <Notifications notices={notices()} onDismiss={(id) => setDismissed((current) => [...current, id])} />
     <Shell active={section} onSelect={setSection} sections={SECTIONS}>
-      {(id) => 'dashboard' === id ? dashboard() : 'settings' === id ? settings() : 'guide' === id ? guide() : diagnostic()}
+      {(id) => 'dashboard' === id ? dashboard() : 'settings' === id ? settings() : 'guide' === id ? guide() : 'about' === id ? <AboutPage /> : diagnostic()}
     </Shell>
   </>;
 
@@ -148,4 +152,5 @@ const SECTIONS = [
   { id: 'settings', label: 'Settings', Icon: SettingsIcon },
   { id: 'guide', label: 'User guide', Icon: BookOpen },
   { id: 'diagnostic', label: 'Diagnostic', Icon: Stethoscope },
+  { id: 'about', label: 'About', Icon: Info },
 ];
