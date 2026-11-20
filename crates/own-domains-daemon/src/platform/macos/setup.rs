@@ -1,13 +1,15 @@
 use super::{
-    CommandRunner, HostArtifact, HostCommand, HostCommandOutput, HostFileKind, HostSetupPlan,
-    InstalledHostManifest, RuntimePaths, SetupFile, SetupHost, backup_path, command, command_error,
-    failure, parse_host_install_manifest, validate_installed_manifest,
+    CommandRunner, DnsReadinessProbe, HostArtifact, HostCommand, HostCommandOutput, HostFileKind,
+    HostSetupPlan, HttpReadinessProbe, InstalledHostManifest, ReadinessProbe, RuntimePaths,
+    SetupFile, SetupHost, backup_path, command, command_error, failure,
+    parse_host_install_manifest, validate_installed_manifest,
 };
 use crate::platform::{SetupAction, SetupApplyResult, SetupFailure, SetupPreview};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
+    net::Ipv4Addr,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -108,6 +110,37 @@ pub fn apply_setup(
         });
     }
     Ok(result)
+}
+
+/// Repair a detached pf anchor without touching files: reload the main
+/// ruleset, reload the anchor, re-enable pf, then prove traffic flows.
+/// Returns `true` when a reload was needed, `false` when traffic was
+/// already healthy. Used by `own-domains repair` (root) and the self-heal
+/// LaunchDaemon, which calls it every 15 s.
+pub fn apply_repair(
+    host: &dyn SetupHost,
+    verify: &dyn Fn() -> Result<(), String>,
+) -> Result<bool, SetupFailure> {
+    if verify().is_ok() {
+        return Ok(false);
+    }
+    for request in [
+        command("/sbin/pfctl", ["-nf", PF_CONF]),
+        command("/sbin/pfctl", ["-f", PF_CONF]),
+        command("/sbin/pfctl", ["-a", "dev.owndomains", "-f", PF_ANCHOR]),
+        command("/sbin/pfctl", ["-E"]),
+    ] {
+        let output = host.run(&request).map_err(failure)?;
+        if output.status != 0 {
+            return Err(failure(command_error(&request, &output)));
+        }
+    }
+    verify().map_err(|message| {
+        failure(format!(
+            "local routing is still not redirecting after repair: {message}"
+        ))
+    })?;
+    Ok(true)
 }
 
 pub fn preview_uninstall(
@@ -491,6 +524,31 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 const MAX_SETUP_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// One real HTTP request through a redirect target. Any 200 proves
+/// the pf anchor is attached to the live ruleset; connection failures
+/// mean traffic is not redirecting. Shared by setup's final probe and
+/// the self-heal path so both use the same verdict.
+pub fn verify_http_redirect(
+    address: Ipv4Addr,
+    port: u16,
+    host_header: &str,
+) -> Result<(), String> {
+    HttpReadinessProbe::new(
+        address,
+        port,
+        host_header,
+        "/",
+        200,
+        Duration::from_secs(2),
+    )
+    .check()
+}
+
+#[allow(dead_code)]
+fn verify_dns_redirect(lan: Ipv4Addr) -> Result<(), String> {
+    DnsReadinessProbe::new(lan, 53, lan, Duration::from_secs(2)).check()
+}
 const SYSTEM_SETUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct SystemSetupHost;
@@ -696,7 +754,28 @@ impl SetupHost for SystemSetupHost {
         {
             return Err("PF main ruleset does not reference the Own Domains anchor".into());
         }
-        Ok(())
+        // Rules listed is not proof: the anchor can be detached from the
+        // live ruleset. When the proxy is up, one real request through the
+        // loopback redirect must succeed or setup fails and rolls back.
+        // When the runtime is stopped (fresh install), there is nothing to
+        // answer, so the pfctl attachment checks above are the verdict and
+        // liveness is left to doctor and the self-heal job once started.
+        verify_redirect_if_proxy_up(
+            &|| verify_http_redirect(Ipv4Addr::LOCALHOST, 8080, "setup.own"),
+            &|| verify_http_redirect(Ipv4Addr::LOCALHOST, 80, "setup.own"),
+        )
+    }
+}
+
+/// Prove the redirect only when there is something to reach through it.
+/// A refused proxy port means the runtime is down, not that pf is broken.
+fn verify_redirect_if_proxy_up(
+    proxy_check: &dyn Fn() -> Result<(), String>,
+    redirect_check: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    match proxy_check() {
+        Ok(()) => redirect_check(),
+        Err(_) => Ok(()),
     }
 }
 
@@ -779,5 +858,21 @@ mod tests {
         let twice = merge_managed_block(&once, BLOCK.as_bytes()).unwrap();
 
         assert_eq!(once, twice);
+    }
+}
+
+#[cfg(test)]
+mod redirect_gate_tests {
+    use super::verify_redirect_if_proxy_up;
+
+    #[test]
+    fn dead_redirect_fails_setup_only_when_the_proxy_is_up() {
+        let refused = || Err::<(), String>("HTTP connection failed".into());
+        // Runtime up, redirect dead: setup must fail.
+        assert!(verify_redirect_if_proxy_up(&|| Ok(()), &refused).is_err());
+        // Runtime stopped (fresh install): setup must pass on config checks.
+        assert!(verify_redirect_if_proxy_up(&refused, &refused).is_ok());
+        // Both alive: setup passes.
+        assert!(verify_redirect_if_proxy_up(&|| Ok(()), &|| Ok(())).is_ok());
     }
 }

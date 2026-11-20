@@ -1,10 +1,10 @@
 #![cfg(target_os = "macos")]
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use own_domains_daemon::platform::macos::{
-    HostCommand, HostCommandOutput, HostFileKind, HostSetupPlan, MacOsArchitecture,
-    MacOsSetupOptions, ManifestArtifact, NetworkInterface, SetupFile, SetupHost, SidecarManifest,
-    SidecarSpec, SystemSetupHost, apply_setup, apply_uninstall, build_host_setup_plan,
-    preview_setup, preview_uninstall,
+    apply_repair, apply_setup, apply_uninstall, build_host_setup_plan, preview_setup,
+    preview_uninstall, verify_http_redirect, HostCommand, HostCommandOutput, HostFileKind,
+    HostSetupPlan, MacOsArchitecture, MacOsSetupOptions, ManifestArtifact, NetworkInterface,
+    SetupFile, SetupHost, SidecarManifest, SidecarSpec, SystemSetupHost,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -110,12 +110,10 @@ impl SetupHost for FakeHost {
             if action == Some("delete-certificate") {
                 assert!(command.args.iter().any(|arg| arg == "-Z"));
                 assert!(!command.args.iter().any(|arg| arg == "-t"));
-                assert!(
-                    command
-                        .args
-                        .iter()
-                        .any(|arg| arg == "/Library/Keychains/System.keychain")
-                );
+                assert!(command
+                    .args
+                    .iter()
+                    .any(|arg| arg == "/Library/Keychains/System.keychain"));
                 let fingerprint = command
                     .args
                     .iter()
@@ -364,14 +362,12 @@ fn setup_is_idempotent_and_address_changes_do_not_rewrite_privileged_artifacts()
 
     let host = FakeHost::new(initial_state(), None);
     let applied = apply_setup(&first, &host).unwrap();
-    assert_eq!(applied.written.len(), 4);
-    assert!(
-        preview_setup(&first, &host)
-            .unwrap()
-            .actions
-            .iter()
-            .all(|action| action.kind == "unchanged")
-    );
+    assert_eq!(applied.written.len(), 5);
+    assert!(preview_setup(&first, &host)
+        .unwrap()
+        .actions
+        .iter()
+        .all(|action| action.kind == "unchanged"));
     let preview = preview_setup(&second, &host).unwrap();
     assert!(
         preview
@@ -396,18 +392,14 @@ fn adding_a_present_interface_updates_the_anchor_and_manifest() {
     let second = build_host_setup_plan(&options).unwrap();
     let updated = apply_setup(&second, &host).unwrap();
 
-    assert!(
-        updated
-            .written
-            .iter()
-            .any(|path| path == Path::new("/etc/pf.anchors/dev.owndomains"))
-    );
-    assert!(
-        updated
-            .backups
-            .iter()
-            .any(|path| path.ends_with("etc/pf.anchors/dev.owndomains"))
-    );
+    assert!(updated
+        .written
+        .iter()
+        .any(|path| path == Path::new("/etc/pf.anchors/dev.owndomains")));
+    assert!(updated
+        .backups
+        .iter()
+        .any(|path| path.ends_with("etc/pf.anchors/dev.owndomains")));
     let anchor = host
         .snapshot()
         .files
@@ -474,12 +466,10 @@ fn setup_rejects_unowned_conflicts_and_corrupt_manifests() {
             kind: HostFileKind::Regular,
         },
     );
-    assert!(
-        preview_setup(&plan, &FakeHost::new(conflict, None))
-            .unwrap_err()
-            .to_string()
-            .contains("unowned")
-    );
+    assert!(preview_setup(&plan, &FakeHost::new(conflict, None))
+        .unwrap_err()
+        .to_string()
+        .contains("unowned"));
 
     let mut corrupt = initial_state();
     corrupt.files.insert(
@@ -491,12 +481,10 @@ fn setup_rejects_unowned_conflicts_and_corrupt_manifests() {
             kind: HostFileKind::Regular,
         },
     );
-    assert!(
-        preview_setup(&plan, &FakeHost::new(corrupt, None))
-            .unwrap_err()
-            .to_string()
-            .contains("manifest")
-    );
+    assert!(preview_setup(&plan, &FakeHost::new(corrupt, None))
+        .unwrap_err()
+        .to_string()
+        .contains("manifest"));
 }
 
 #[test]
@@ -526,12 +514,10 @@ fn uninstall_restores_host_files_and_preserves_user_state_without_purge() {
     );
 
     let preview = preview_uninstall(&plan.paths, false, &host).unwrap();
-    assert!(
-        preview
-            .actions
-            .iter()
-            .any(|action| action.kind == "preserve")
-    );
+    assert!(preview
+        .actions
+        .iter()
+        .any(|action| action.kind == "preserve"));
     apply_uninstall(&plan.paths, false, &host).unwrap();
     let state = host.snapshot();
     assert_eq!(
@@ -564,12 +550,10 @@ fn uninstall_reads_a_schema_one_manifest_and_restores_the_pf_backup() {
     let host = FakeHost::new(state, None);
 
     let preview = preview_uninstall(&plan.paths, false, &host).unwrap();
-    assert!(
-        preview
-            .actions
-            .iter()
-            .any(|action| { action.path == Path::new("/etc/pf.conf") && action.kind == "restore" })
-    );
+    assert!(preview
+        .actions
+        .iter()
+        .any(|action| { action.path == Path::new("/etc/pf.conf") && action.kind == "restore" }));
 
     apply_uninstall(&plan.paths, false, &host).unwrap();
     let state = host.snapshot();
@@ -663,22 +647,19 @@ fn purge_removes_trust_before_removing_the_ca_state() {
         },
     );
     assert!(host.snapshot().trusted);
-    assert!(
-        host.snapshot()
-            .certificates
-            .contains(&test_ca_fingerprint())
-    );
+    assert!(host
+        .snapshot()
+        .certificates
+        .contains(&test_ca_fingerprint()));
 
     apply_uninstall(&plan.paths, true, &host).unwrap();
 
     assert!(!host.snapshot().trusted);
     assert!(host.snapshot().certificates.is_empty());
-    assert!(
-        !host
-            .snapshot()
-            .files
-            .contains_key(&plan.paths.ca_certificate)
-    );
+    assert!(!host
+        .snapshot()
+        .files
+        .contains_key(&plan.paths.ca_certificate));
 }
 
 #[test]
@@ -697,4 +678,145 @@ fn uninstall_skips_trust_removal_when_the_ca_is_already_absent() {
 
     assert!(!host.snapshot().trusted);
     assert!(host.snapshot().certificates.is_empty());
+}
+
+#[test]
+fn setup_traffic_probe_accepts_a_live_redirect_and_rejects_a_dead_one() {
+    use std::{
+        io::{Read, Write},
+        net::{Shutdown, TcpListener},
+        thread,
+        time::Duration as StdDuration,
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 ok\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            );
+            let _ = stream.shutdown(Shutdown::Write);
+            thread::sleep(StdDuration::from_millis(200));
+        }
+    });
+    assert!(verify_http_redirect(Ipv4Addr::LOCALHOST, port, "setup.own").is_ok());
+    let refused = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let err = verify_http_redirect(Ipv4Addr::LOCALHOST, refused, "setup.own")
+        .expect_err("refused redirect must fail setup");
+    assert!(err.contains("HTTP connection failed"), "{err}");
+}
+
+#[test]
+fn repair_reloads_pf_only_when_traffic_is_dead() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let options = setup_options(Ipv4Addr::new(192, 168, 1, 20));
+    let _plan = build_host_setup_plan(&options).unwrap();
+    let host = FakeHost::new(initial_state(), None);
+    let probes = AtomicUsize::new(0);
+    let repaired = apply_repair(&host, &|| {
+        probes.fetch_add(1, Ordering::SeqCst);
+        if probes.load(Ordering::SeqCst) < 2 {
+            Err("HTTP connection failed: Connection refused (os error 61)".to_string())
+        } else {
+            Ok(())
+        }
+    })
+    .expect("repair must succeed");
+    assert!(repaired, "dead traffic must trigger a pf reload");
+    assert_eq!(probes.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn repair_skips_pf_when_traffic_flows() {
+    let host = FakeHost::new(initial_state(), None);
+    let before = host.snapshot();
+    let repaired = apply_repair(&host, &|| Ok(())).expect("healthy repair must succeed");
+    assert!(!repaired, "live traffic must not touch pf");
+    assert_eq!(host.snapshot().active_anchor, before.active_anchor);
+}
+
+#[test]
+fn setup_plan_installs_the_pf_self_heal_job() {
+    let options = setup_options(Ipv4Addr::new(192, 168, 1, 20));
+    let plan = build_host_setup_plan(&options).unwrap();
+    let plist = plan
+        .artifact("/Library/LaunchDaemons/dev.owndomains.pf.plist")
+        .expect("plan must install the self-heal job");
+    assert!(plist.content.contains("RunAtLoad"));
+    assert!(plist.content.contains("WatchPaths"));
+    assert!(plist.content.contains("/etc/pf.conf"));
+    assert!(plist.content.contains("/etc/pf.anchors/dev.owndomains"));
+    assert!(!plist.content.contains("StartInterval"));
+    assert!(plist.content.contains("own-domains-daemon"));
+    assert!(plist.content.contains("--pf-heal"));
+    assert!(!plist.content.contains("repair"));
+    assert!(plan
+        .manifest
+        .artifacts
+        .iter()
+        .any(|item| item.path == PathBuf::from("/Library/LaunchDaemons/dev.owndomains.pf.plist")));
+}
+
+#[test]
+fn setup_migrates_a_v2_manifest_without_the_heal_job() {
+    let plan = build_host_setup_plan(&setup_options(Ipv4Addr::new(192, 168, 1, 20))).unwrap();
+    // On-disk state from before the self-heal job existed: schema 2 with
+    // only the three original artifacts. Setup must accept and migrate it.
+    let legacy_v2 = serde_json::to_vec_pretty(&serde_json::json!({
+        "schemaVersion": plan.manifest.schema_version,
+        "userName": plan.manifest.user_name,
+        "userId": plan.manifest.user_id,
+        "backupDirectory": plan.manifest.backup_directory,
+        "interfaces": plan.manifest.interfaces,
+        "artifacts": plan.manifest.artifacts.iter().filter(|item| {
+            item.path != PathBuf::from("/Library/LaunchDaemons/dev.owndomains.pf.plist")
+        }).collect::<Vec<_>>(),
+        "sidecars": plan.manifest.sidecars,
+    }))
+    .unwrap();
+    let mut state = initial_state();
+    state.files.insert(
+        plan.paths.install_manifest.clone(),
+        SetupFile {
+            content: legacy_v2,
+            mode: 0o600,
+            owner_id: 501,
+            kind: HostFileKind::Regular,
+        },
+    );
+    let host = FakeHost::new(state, None);
+
+    let preview = preview_setup(&plan, &host).expect("preview must accept the older manifest");
+    assert!(
+        preview.actions.iter().any(|action| {
+            action.path == PathBuf::from("/Library/LaunchDaemons/dev.owndomains.pf.plist")
+                && action.kind == "create"
+        }),
+        "{preview:?}",
+    );
+    let applied = apply_setup(&plan, &host).expect("setup must migrate the older manifest");
+    assert!(
+        applied
+            .written
+            .contains(&PathBuf::from("/Library/LaunchDaemons/dev.owndomains.pf.plist")),
+        "{applied:?}",
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &host
+            .snapshot()
+            .files
+            .get(&plan.paths.install_manifest)
+            .unwrap()
+            .content,
+    )
+    .unwrap();
+    assert_eq!(manifest["schemaVersion"], 2);
+    assert_eq!(manifest["artifacts"].as_array().unwrap().len(), 4);
 }

@@ -1,7 +1,7 @@
 use super::{
-    CommandRunner, HostArtifact, HostCommand, HostCommandOutput, HostFileKind, HostFileMetadata,
-    HostFileSystem, MAX_COMMAND_BYTES, MacOsArchitecture, RuntimePaths, SidecarManifest,
-    SidecarSpec,
+    CommandRunner, DnsReadinessProbe, HostArtifact, HostCommand, HostCommandOutput, HostFileKind,
+    HostFileMetadata, HostFileSystem, HttpReadinessProbe, MacOsArchitecture, ReadinessProbe,
+    RuntimePaths, SidecarManifest, SidecarSpec, MAX_COMMAND_BYTES,
 };
 use own_domains_core::{Diagnostic, DiagnosticStatus, Settings};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,29 @@ const MAX_FILE_BYTES: usize = 1024 * 1024;
 const RESOLVER_CONTENT: &str = "nameserver 127.0.0.1\nport 5354\n";
 const SETUP_ONCE_REMEDY: &str = "Run setup once to enable network-independent routing.";
 const MANUAL_REPAIR_REMEDY: &str = "Repair or remove the install manifest and the Own Domains resolver/PF files, then run privileged setup again.";
+pub const PF_HEAL_PLIST_PATH: &str = "/Library/LaunchDaemons/dev.owndomains.pf.plist";
+/// Root self-heal job: re-probes local routing when the pf configuration
+/// files change (the moment another installer or update could detach the
+/// anchor) and at boot. Purely event-driven: no polling interval, so zero
+/// idle cost. Installed once by privileged setup; users never see it.
+/// Invokes the daemon's hidden --pf-heal one-shot, not the user CLI:
+/// there is no user-facing repair command.
+const PF_HEAL_PLIST: &str = concat!(
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+    "<plist version=\"1.0\">\n",
+    "<dict>\n",
+    "  <key>Label</key><string>dev.owndomains.pf</string>\n",
+    "  <key>ProgramArguments</key>\n",
+    "  <array><string>/usr/local/lib/own-domains/bin/own-domains-daemon</string><string>--pf-heal</string></array>\n",
+    "  <key>RunAtLoad</key><true/>\n",
+    "  <key>WatchPaths</key>\n",
+    "  <array><string>/etc/pf.conf</string><string>/etc/pf.anchors/dev.owndomains</string></array>\n",
+    "  <key>StandardOutPath</key><string>/var/log/owndomains-pf.log</string>\n",
+    "  <key>StandardErrorPath</key><string>/var/log/owndomains-pf.log</string>\n",
+    "</dict>\n",
+    "</plist>\n",
+);
 const PF_CONF_BLOCK: &str = concat!(
     "# BEGIN OWN DOMAINS\n",
     "rdr-anchor \"dev.owndomains\"\n",
@@ -139,14 +162,27 @@ pub(crate) fn validate_installed_manifest(
         return Err("install manifest backup directory is invalid".into());
     }
     let artifacts = manifest.artifacts();
-    if artifacts.len() != 3 {
-        return Err("install manifest artifact list is invalid".into());
-    }
-    for (path, managed) in [
+    // Schema 1 predates the pf self-heal job. Schema 2 installs it, but
+    // on-disk schema 2 manifests written before the job existed carry only
+    // the three original artifacts: setup must accept those and migrate
+    // them forward, never reject them.
+    let mut expected = vec![
         (Path::new("/etc/resolver/own"), false),
         (Path::new(ANCHOR_PATH), false),
         (Path::new("/etc/pf.conf"), true),
-    ] {
+    ];
+    let heal_entry = matches!(manifest, InstalledHostManifest::V2(_));
+    if heal_entry {
+        expected.push((Path::new(PF_HEAL_PLIST_PATH), false));
+    }
+    let missing_heal_job = heal_entry && artifacts.len() == expected.len() - 1;
+    if artifacts.len() != expected.len() && !missing_heal_job {
+        return Err("install manifest artifact list is invalid".into());
+    }
+    for (path, managed) in expected {
+        if missing_heal_job && path == Path::new(PF_HEAL_PLIST_PATH) {
+            continue;
+        }
         let Some(artifact) = artifacts.iter().find(|artifact| artifact.path == path) else {
             return Err(format!(
                 "install manifest artifact list is invalid: missing {}",
@@ -193,7 +229,7 @@ fn valid_manifest(manifest: &HostInstallManifest) -> bool {
         return false;
     }
     let anchor = render_anchor_for(&manifest.interfaces);
-    let expected: [(PathBuf, String, u32, u32, bool); 3] = [
+    let expected: [(PathBuf, String, u32, u32, bool); 4] = [
         (
             PathBuf::from("/etc/resolver/own"),
             sha256(RESOLVER_CONTENT.as_bytes()),
@@ -214,6 +250,13 @@ fn valid_manifest(manifest: &HostInstallManifest) -> bool {
             0o644,
             0,
             true,
+        ),
+        (
+            PathBuf::from(PF_HEAL_PLIST_PATH),
+            sha256(PF_HEAL_PLIST.as_bytes()),
+            0o644,
+            0,
+            false,
         ),
     ];
     manifest.artifacts.len() == expected.len()
@@ -359,7 +402,11 @@ pub struct HostIntegrationInspector<'a> {
     sidecars: &'a SidecarManifest,
     files: &'a dyn HostFileSystem,
     commands: &'a dyn CommandRunner,
+    redirect_probe: Option<RedirectProbe<'a>>,
 }
+
+/// Injectable redirect verdict for tests and offline contexts.
+pub type RedirectProbe<'a> = &'a (dyn Fn(&Settings) -> Result<(), String> + Send + Sync);
 
 impl<'a> HostIntegrationInspector<'a> {
     pub fn new(
@@ -373,7 +420,15 @@ impl<'a> HostIntegrationInspector<'a> {
             sidecars,
             files,
             commands,
+            redirect_probe: None,
         }
+    }
+
+    /// Override the live redirect probe (tests and offline contexts).
+    /// `None` (default) probes real loopback/LAN traffic.
+    pub fn with_redirect_probe(mut self, probe: RedirectProbe<'a>) -> Self {
+        self.redirect_probe = Some(probe);
+        self
     }
 
     pub fn inspect(&self, settings: &Settings) -> Vec<Diagnostic> {
@@ -399,7 +454,7 @@ impl<'a> HostIntegrationInspector<'a> {
         );
         self.inspect_pf_conf(&mut diagnostics);
         self.inspect_network(settings, &manifest, &mut diagnostics);
-        self.inspect_pf(&mut diagnostics);
+        self.inspect_pf(settings, &mut diagnostics);
         self.inspect_trust(&mut diagnostics);
         self.inspect_sidecar(
             "CoreDNS",
@@ -632,27 +687,20 @@ impl<'a> HostIntegrationInspector<'a> {
         }
     }
 
-    fn inspect_pf(&self, diagnostics: &mut Vec<Diagnostic>) {
-        let request = inspect_command("/sbin/pfctl", ["-a", "dev.owndomains", "-s", "nat"]);
-        match self.run_bounded(&request) {
-            Ok(output) if output.status == 0 && !output.stdout.is_empty() => {}
-            Ok(output)
-                if output.status != 0
-                    && String::from_utf8_lossy(&output.stderr)
-                        .to_ascii_lowercase()
-                        .contains("permission denied") =>
-            {
-                diagnostics.push(warning(
-                    "pfAnchorUnverifiable",
-                    "The Own Domains PF anchor cannot be inspected without administrator privileges.",
-                    "The privileged setup verified the anchor; check PF manually if routing fails.",
-                ));
-            }
-            _ => diagnostics.push(error(
-                "pfAnchorInactive",
-                "The Own Domains PF anchor is not active.",
-                "Run privileged setup again.",
-            )),
+    /// Verdict comes from live traffic, never from pfctl text: the
+    /// anchor can list rules while detached from the main ruleset.
+    /// Needs no admin rights; developers get the probe error as evidence.
+    fn inspect_pf(&self, settings: &Settings, diagnostics: &mut Vec<Diagnostic>) {
+        let result = match self.redirect_probe {
+            Some(probe) => probe(settings),
+            None => live_redirect_probe(settings),
+        };
+        if let Err(message) = result {
+            diagnostics.push(error(
+                "pfRedirectInactive",
+                &format!("Local .own routing is not redirecting traffic: {message}"),
+                "Developer: the pf anchor is detached or pf is not redirecting; reload /etc/pf.conf and the dev.owndomains anchor, then re-probe.",
+            ));
         }
     }
 
@@ -770,6 +818,7 @@ pub fn build_host_setup_plan(options: &MacOsSetupOptions) -> Result<HostSetupPla
         system_artifact("/etc/resolver/own", RESOLVER_CONTENT, false),
         system_artifact(ANCHOR_PATH, &anchor, false),
         system_artifact("/etc/pf.conf", PF_CONF_BLOCK, true),
+        system_artifact(PF_HEAL_PLIST_PATH, PF_HEAL_PLIST, false),
     ];
     let manifest = HostInstallManifest {
         schema_version: 2,
@@ -932,6 +981,21 @@ fn validate_options(options: &MacOsSetupOptions) -> Result<(), HostSetupError> {
     Ok(())
 }
 
+/// Live traffic verdict for local routing: HTTP through the loopback
+/// and LAN redirects plus a DNS answer for setup.own. Any HTTP status
+/// line received counts as proof the redirect is attached; connection
+/// failures mean pf is not redirecting.
+fn live_redirect_probe(settings: &Settings) -> Result<(), String> {
+    let lan: Ipv4Addr = settings
+        .lan_address
+        .parse()
+        .map_err(|_| "a valid LAN IPv4 address is required for the redirect probe".to_string())?;
+    let timeout = Duration::from_secs(1);
+    HttpReadinessProbe::new(Ipv4Addr::LOCALHOST, 80, "setup.own", "/", 200, timeout).check()?;
+    HttpReadinessProbe::new(lan, 80, settings.lan_address.clone(), "/", 200, timeout).check()?;
+    DnsReadinessProbe::new(lan, 53, lan, timeout).check()
+}
+
 fn render_anchor_for(interfaces: &[String]) -> String {
     const SERVICES: [(&str, u16, u16); 4] = [
         ("udp", 53, 5354),
@@ -1012,6 +1076,7 @@ fn error(code: &'static str, message: &str, remedy: &str) -> Diagnostic {
     }
 }
 
+#[allow(dead_code)]
 fn warning(code: &'static str, message: &str, remedy: &str) -> Diagnostic {
     Diagnostic {
         code: code.into(),

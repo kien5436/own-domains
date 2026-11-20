@@ -39,8 +39,8 @@ pub use crate::probe::{
 pub use config::ConfigurationStager;
 pub use host::{
     HostInstallManifest, HostIntegrationInspector, HostSetupError, HostSetupPlan,
-    MacOsSetupOptions, ManifestArtifact, NetworkInterface, build_host_setup_plan,
-    discover_network_interfaces, validate_host_setup_plan,
+    MacOsSetupOptions, ManifestArtifact, NetworkInterface, PF_HEAL_PLIST_PATH,
+    build_host_setup_plan, discover_network_interfaces, validate_host_setup_plan,
 };
 pub(crate) use host::{
     InstalledHostManifest, parse_host_install_manifest, validate_installed_manifest,
@@ -48,4 +48,7 @@ pub(crate) use host::{
 pub use paths::{MacOsArchitecture, RuntimePaths};
 pub use process::{FileProcessRecords, ProcessSupervisor};
 pub use runtime::{MacOsRuntimeBackend, SystemHostInspector, SystemRuntimeReadiness};
-pub use setup::{SystemSetupHost, apply_setup, apply_uninstall, preview_setup, preview_uninstall};
+pub use setup::{
+    SystemSetupHost, apply_repair, apply_setup, apply_uninstall, preview_setup, preview_uninstall,
+    verify_http_redirect,
+};

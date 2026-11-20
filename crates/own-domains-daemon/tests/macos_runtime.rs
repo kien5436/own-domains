@@ -1057,3 +1057,32 @@ fn runtime_backend_is_send_and_sync_for_the_daemon_arc() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<MacOsRuntimeBackend<'static>>();
 }
+
+#[test]
+fn dead_redirect_does_not_block_start_but_stays_visible_in_diagnose() {
+    let fixture = Fixture::new();
+    let backend = fixture.backend();
+    // Redirect liveness is healable runtime state, not a spawn precondition:
+    // the probe needs Caddy on 8080, which only exists after spawning.
+    fixture.inspector.set(vec![error_diagnostic(
+        "pfRedirectInactive",
+        "Local .own routing is not redirecting traffic: HTTP connection failed",
+    )]);
+
+    let applied = backend
+        .apply(&settings(1, "192.168.1.20"))
+        .expect("dead redirect must not block start");
+    assert_eq!(applied.applied_revision, 1);
+    assert!(
+        !fixture.host.spawn_attempts().is_empty(),
+        "sidecars must spawn so the redirect has something to reach"
+    );
+
+    let diagnostics = backend.diagnose(&settings(1, "192.168.1.20")).unwrap();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "pfRedirectInactive"),
+        "{diagnostics:?}"
+    );
+}

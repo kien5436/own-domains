@@ -11,6 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut resources = None;
     let mut sidecars = None;
     let mut settings_only = false;
+    let mut pf_heal = false;
     while let Some(argument) = args.next() {
         match argument.as_str() {
             "--state-dir" => {
@@ -33,8 +34,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ))
             }
             "--settings-only" => settings_only = true,
+            "--pf-heal" => pf_heal = true,
             other => return Err(format!("unknown option: {other}").into()),
         }
+    }
+    // One-shot privileged self-heal, invoked only by the root LaunchDaemon
+    // installed with setup. Never user-facing: persistent failure is fixed
+    // by shipping an app update, not by user action.
+    if pf_heal {
+        return pf_heal_once();
     }
     let endpoint = match (socket, pipe) {
         (Some(_), Some(_)) => return Err("use either --socket or --pipe".into()),
@@ -57,6 +65,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     install_shutdown_signals(endpoint)?;
     server.run()?;
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn pf_heal_once() -> Result<(), Box<dyn std::error::Error>> {
+    use own_domains_daemon::platform::macos::{
+        apply_repair, verify_http_redirect, SystemSetupHost,
+    };
+    use std::net::Ipv4Addr;
+
+    match apply_repair(&SystemSetupHost, &|| {
+        verify_http_redirect(Ipv4Addr::LOCALHOST, 80, "setup.own")
+    }) {
+        Ok(false) => Ok(()),
+        Ok(true) => {
+            println!("pf self-heal: detached anchor reloaded");
+            Ok(())
+        }
+        Err(error) => Err(format!("pf self-heal failed: {}", error.message).into()),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pf_heal_once() -> Result<(), Box<dyn std::error::Error>> {
+    Err("--pf-heal is only supported on macOS".into())
 }
 
 #[cfg(unix)]
@@ -111,14 +143,14 @@ fn install_shutdown_signals(endpoint: Endpoint) -> std::io::Result<()> {
 fn install_shutdown_signals(endpoint: Endpoint) -> std::io::Result<()> {
     use std::sync::OnceLock;
     use windows::{
+        core::BOOL,
         Win32::{
             Foundation::{FALSE, TRUE},
             System::Console::{
-                CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
-                CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler,
+                SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT,
+                CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
             },
         },
-        core::BOOL,
     };
 
     static ENDPOINT: OnceLock<Endpoint> = OnceLock::new();

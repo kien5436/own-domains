@@ -77,7 +77,7 @@ own-domains status
 sudo own-domains doctor
 ```
 
-`doctor` run without administrator shows `*Unverifiable` warnings for items it cannot read — that is normal, not a failure.
+`doctor` works without administrator access: routing health is verified with real traffic, not privileged inspection. `sudo own-domains doctor` additionally diagnoses in-process as root. If a site resolves but does not load, the installed `dev.owndomains.pf` job re-attaches routing when the pf configuration changes or at boot; if it persists, update the app and report it — there is nothing to fix by hand.
 
 ## Use on your computer
 

@@ -419,10 +419,14 @@ impl<'a> MacOsRuntimeBackend<'a> {
     fn check_host(&self, settings: &Settings) -> Result<(), RuntimeError> {
         let owned = self.owned_records_present()?;
         let diagnostics = self.adapters.inspector.inspect(settings);
+        // Redirect liveness is healable runtime state, not a spawn
+        // precondition: the traffic probe needs Caddy on 8080, which only
+        // exists after spawning. It stays visible in diagnose/doctor.
         let blocking = diagnostics
             .into_iter()
             .filter(|diagnostic| {
                 diagnostic.status == DiagnosticStatus::Error
+                    && diagnostic.code != "pfRedirectInactive"
                     && !(owned && diagnostic.code == "portConflict")
             })
             .collect::<Vec<_>>();

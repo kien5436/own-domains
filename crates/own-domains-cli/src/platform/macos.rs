@@ -44,6 +44,7 @@ impl HostInstaller for MacOsHostInstaller {
         ensure_state_directory(&paths, &user).map_err(SetupFailure::new)?;
         ensure_caddy_ca(&paths, &user).map_err(SetupFailure::new)?;
         let result = apply_macos_setup(&plan, &SystemSetupHost)?;
+        bootstrap_heal_job();
         let settings_path = paths.state_directory.join("settings.json");
         let persisted =
             persist_network_address(&paths.state_directory, &options.lan_address.to_string())
@@ -72,7 +73,53 @@ impl HostInstaller for MacOsHostInstaller {
         request: &UninstallRequest,
     ) -> Result<SetupApplyResult, SetupFailure> {
         let paths = uninstall_paths(&request.state_directory)?;
+        // Best effort: the job is gone with its plist; ignore "not loaded".
+        bootout_heal_job();
         apply_macos_uninstall(&paths, request.purge, &SystemSetupHost)
+    }
+}
+
+fn heal_job_label() -> &'static str {
+    "system/dev.owndomains.pf"
+}
+
+fn heal_job_plist() -> &'static str {
+    "/Library/LaunchDaemons/dev.owndomains.pf.plist"
+}
+
+/// Load the self-heal job now; skip when already loaded so setup stays
+/// quiet and idempotent across re-runs and upgrades.
+fn bootstrap_heal_job() {
+    let loaded = std::process::Command::new("/bin/launchctl")
+        .args(["print", heal_job_label()])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if loaded {
+        return;
+    }
+    match std::process::Command::new("/bin/launchctl")
+        .args(["bootstrap", "system", heal_job_plist()])
+        .output()
+    {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            eprintln!(
+                "warning: unable to start the routing self-heal job: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Err(error) => eprintln!("warning: unable to start the routing self-heal job: {error}"),
+    }
+}
+
+fn bootout_heal_job() {
+    let output = std::process::Command::new("/bin/launchctl")
+        .args(["bootout", heal_job_label()])
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {}
+        Ok(_) => {}
+        Err(error) => eprintln!("warning: unable to stop the routing self-heal job: {error}"),
     }
 }
 

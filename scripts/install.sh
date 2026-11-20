@@ -205,6 +205,17 @@ fi
 
 if [ "$mode" != app ]; then
   lib_dir="$prefix/lib/own-domains"
+  # A running daemon holds the pre-install binaries and serves the IPC
+  # socket, and anything (the open app, a CLI call) silently relaunches it
+  # while stopped. Stop it before replacing files so no stale process keeps
+  # serving the old build against the new install. Best effort: fresh
+  # installs have no daemon, and stop is unprivileged.
+  for stop_cli in "$prefix/bin/own-domains" "$stage_dir/bin/own-domains"; do
+    if [ -x "$stop_cli" ]; then
+      "$stop_cli" stop >/dev/null 2>&1 || true
+      break
+    fi
+  done
   printf 'INSTALL CLI prefix to %s\n' "$lib_dir"
   run_or_fail 'could not create the CLI prefix' $file_sudo mkdir -p "$lib_dir" "$prefix/bin"
   run_or_fail 'could not copy the CLI prefix' $file_sudo cp -R "$stage_dir/bin" "$stage_dir/Resources" "$lib_dir/"
@@ -249,6 +260,12 @@ fi
 
 printf 'APPLY privileged setup (administrator approval required)\n'
 run_or_fail 'setup failed; review the error and rollback report above' sudo -E "${installed_cli:-$cli_bin}" setup "$@"
+
+# Stop once more in case the app relaunched the daemon mid-install; the next
+# start then always launches the just-installed build. Best effort.
+if [ -n "${installed_cli:-}" ] && [ -x "$installed_cli" ]; then
+  "$installed_cli" stop >/dev/null 2>&1 || true
+fi
 
 if [ "$mode" != cli ]; then
   printf 'Install complete. Open Own Domains and press Start.\n'

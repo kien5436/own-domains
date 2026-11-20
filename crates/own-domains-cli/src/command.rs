@@ -149,6 +149,15 @@ pub fn execute(cli: Cli) -> CommandOutput {
     if let CliCommand::Uninstall { dry_run, purge } = &cli.command {
         return execute_uninstall(!*dry_run, *purge, &state_dir);
     }
+    // Root already has direct pf/file access, so diagnose in-process:
+    // asking the unprivileged daemon would only produce permission-denied
+    // warnings instead of real evidence.
+    if matches!(cli.command, CliCommand::Doctor) && doctor_prefers_in_process(current_euid()) {
+        return match offline_diagnostics(&state_dir) {
+            Ok(items) => render(CommandResult::Diagnostics(items), cli.json, None),
+            Err(error) => error,
+        };
+    }
     let endpoint = match (&cli.socket, &cli.pipe) {
         (Some(_), Some(_)) => return CommandOutput::error(2, "use either --socket or --pipe"),
         (_, Some(name)) => match Endpoint::named_pipe(name.clone()) {
@@ -334,6 +343,22 @@ fn run_live(client: &Client, command: &CliCommand, json: bool) -> CommandOutput 
         Ok(result) => render(result, json, None),
         Err(error) => client_error(error),
     }
+}
+
+/// Root diagnoses in-process; everyone else asks the daemon so the
+/// live runtime status stays attached to the report.
+fn doctor_prefers_in_process(euid: u32) -> bool {
+    euid == 0
+}
+
+fn current_euid() -> u32 {
+    #[cfg(unix)]
+    // SAFETY: geteuid takes no arguments and always succeeds.
+    unsafe {
+        libc::geteuid()
+    }
+    #[cfg(not(unix))]
+    1000
 }
 
 /// Offline doctor: no daemon is reachable, so run the platform backend's
@@ -700,4 +725,11 @@ mod tests {
             "unchanged /etc/own-domains/nftables.conf\n"
         );
     }
+
+    #[test]
+    fn root_doctor_diagnoses_in_process() {
+        assert!(doctor_prefers_in_process(0));
+        assert!(!doctor_prefers_in_process(501));
+    }
+
 }

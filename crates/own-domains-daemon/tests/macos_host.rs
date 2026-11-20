@@ -1,10 +1,10 @@
 #![cfg(target_os = "macos")]
 use own_domains_core::{DiagnosticStatus, Settings};
 use own_domains_daemon::platform::macos::{
-    CommandRunner, HostCommand, HostCommandOutput, HostFileKind, HostFileMetadata, HostFileSystem,
+    build_host_setup_plan, discover_network_interfaces, validate_host_setup_plan, CommandRunner,
+    HostCommand, HostCommandOutput, HostFileKind, HostFileMetadata, HostFileSystem,
     HostIntegrationInspector, HostSetupPlan, MacOsArchitecture, MacOsSetupOptions,
     NetworkInterface, SidecarManifest, SidecarSpec, SystemCommandRunner, SystemHostFileSystem,
-    build_host_setup_plan, discover_network_interfaces, validate_host_setup_plan,
 };
 use std::{
     collections::HashMap,
@@ -116,12 +116,11 @@ fn renders_exact_resolver_dynamic_anchor_and_schema_two_manifest() {
     assert_eq!(manifest["interfaces"], serde_json::json!(["en0", "en1"]));
     assert!(manifest.get("lanAddress").is_none());
     assert!(manifest.get("interface").is_none());
-    assert!(
-        plan.manifest
-            .artifacts
-            .iter()
-            .all(|artifact| artifact.sha256.len() == 64)
-    );
+    assert!(plan
+        .manifest
+        .artifacts
+        .iter()
+        .all(|artifact| artifact.sha256.len() == 64));
     assert_eq!(plan.commands.iter().map(|command| (command.program.to_string_lossy().into_owned(), command.args.clone())).collect::<Vec<_>>(), vec![
         ("/usr/bin/security".into(), vec!["add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", "/Users/kien/Library/Application Support/OwnDomains/caddy-data/pki/authorities/local/root.crt"].into_iter().map(String::from).collect()),
         ("/sbin/pfctl".into(), vec!["-nf", "/etc/pf.conf"].into_iter().map(String::from).collect()),
@@ -146,14 +145,12 @@ fn exempts_loopback_target_ports_from_redirect_state_corruption() {
             "no rdr on lo0 inet proto tcp from any port 8443 to any",
         ]
     );
-    assert!(
-        anchor
-            .content
-            .lines()
-            .nth(4)
-            .unwrap()
-            .starts_with("rdr pass on lo0")
-    );
+    assert!(anchor
+        .content
+        .lines()
+        .nth(4)
+        .unwrap()
+        .starts_with("rdr pass on lo0"));
 }
 
 #[test]
@@ -178,28 +175,22 @@ fn resolves_architecture_specific_absolute_runtime_paths() {
     let arm = build_host_setup_plan(&options(MacOsArchitecture::Arm64)).unwrap();
     let intel = build_host_setup_plan(&options(MacOsArchitecture::X86_64)).unwrap();
 
-    assert!(
-        arm.paths
-            .coredns_binary
-            .ends_with("coredns-aarch64-apple-darwin")
-    );
-    assert!(
-        arm.paths
-            .caddy_binary
-            .ends_with("caddy-aarch64-apple-darwin")
-    );
-    assert!(
-        intel
-            .paths
-            .coredns_binary
-            .ends_with("coredns-x86_64-apple-darwin")
-    );
-    assert!(
-        intel
-            .paths
-            .caddy_binary
-            .ends_with("caddy-x86_64-apple-darwin")
-    );
+    assert!(arm
+        .paths
+        .coredns_binary
+        .ends_with("coredns-aarch64-apple-darwin"));
+    assert!(arm
+        .paths
+        .caddy_binary
+        .ends_with("caddy-aarch64-apple-darwin"));
+    assert!(intel
+        .paths
+        .coredns_binary
+        .ends_with("coredns-x86_64-apple-darwin"));
+    assert!(intel
+        .paths
+        .caddy_binary
+        .ends_with("caddy-x86_64-apple-darwin"));
     assert!(arm.paths.all().iter().all(|path| path.is_absolute()));
 }
 
@@ -207,110 +198,88 @@ fn resolves_architecture_specific_absolute_runtime_paths() {
 fn rejects_untrusted_setup_inputs_and_duplicate_artifacts() {
     let mut invalid_interface = options(MacOsArchitecture::Arm64);
     invalid_interface.interface = "en0; pfctl -d".into();
-    assert!(
-        build_host_setup_plan(&invalid_interface)
-            .unwrap_err()
-            .to_string()
-            .contains("interface")
-    );
+    assert!(build_host_setup_plan(&invalid_interface)
+        .unwrap_err()
+        .to_string()
+        .contains("interface"));
 
     let mut empty = options(MacOsArchitecture::Arm64);
     empty.covered_interfaces.clear();
-    assert!(
-        build_host_setup_plan(&empty)
-            .unwrap_err()
-            .to_string()
-            .contains("eligible")
-    );
+    assert!(build_host_setup_plan(&empty)
+        .unwrap_err()
+        .to_string()
+        .contains("eligible"));
 
     let mut uncovered = options(MacOsArchitecture::Arm64);
     uncovered.covered_interfaces[0].name = "en1".into();
-    assert!(
-        build_host_setup_plan(&uncovered)
-            .unwrap_err()
-            .to_string()
-            .contains("not covered")
-    );
+    assert!(build_host_setup_plan(&uncovered)
+        .unwrap_err()
+        .to_string()
+        .contains("not covered"));
 
     let mut duplicate_interfaces = options(MacOsArchitecture::Arm64);
     duplicate_interfaces
         .covered_interfaces
         .push(duplicate_interfaces.covered_interfaces[0].clone());
-    assert!(
-        build_host_setup_plan(&duplicate_interfaces)
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate network interface")
-    );
+    assert!(build_host_setup_plan(&duplicate_interfaces)
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate network interface"));
 
     let mut ineligible = options(MacOsArchitecture::Arm64);
     ineligible.covered_interfaces.push(NetworkInterface {
         name: "utun0".into(),
         primary_ipv4: None,
     });
-    assert!(
-        build_host_setup_plan(&ineligible)
-            .unwrap_err()
-            .to_string()
-            .contains("interface")
-    );
+    assert!(build_host_setup_plan(&ineligible)
+        .unwrap_err()
+        .to_string()
+        .contains("interface"));
 
     let mut oversized = options(MacOsArchitecture::Arm64);
     oversized.covered_interfaces[0].name = "en00000000000000".into();
     oversized.interface = "en00000000000000".into();
-    assert!(
-        build_host_setup_plan(&oversized)
-            .unwrap_err()
-            .to_string()
-            .contains("interface")
-    );
+    assert!(build_host_setup_plan(&oversized)
+        .unwrap_err()
+        .to_string()
+        .contains("interface"));
 
     // Covered names are validated independently of the selected interface.
     let mut oversized_covered = options(MacOsArchitecture::Arm64);
     oversized_covered.interface = "en0".into();
     oversized_covered.covered_interfaces[0].name = "en00000000000000".into();
-    assert!(
-        build_host_setup_plan(&oversized_covered)
-            .unwrap_err()
-            .to_string()
-            .contains("interface")
-    );
+    assert!(build_host_setup_plan(&oversized_covered)
+        .unwrap_err()
+        .to_string()
+        .contains("interface"));
 
     let mut alias = options(MacOsArchitecture::Arm64);
     alias.covered_interfaces[0].primary_ipv4 = Some(Ipv4Addr::new(192, 168, 1, 21));
-    assert!(
-        build_host_setup_plan(&alias)
-            .unwrap_err()
-            .to_string()
-            .contains("address")
-    );
+    assert!(build_host_setup_plan(&alias)
+        .unwrap_err()
+        .to_string()
+        .contains("address"));
 
     let mut relative = options(MacOsArchitecture::Arm64);
     relative.state_directory = PathBuf::from("relative/state");
-    assert!(
-        build_host_setup_plan(&relative)
-            .unwrap_err()
-            .to_string()
-            .contains("absolute")
-    );
+    assert!(build_host_setup_plan(&relative)
+        .unwrap_err()
+        .to_string()
+        .contains("absolute"));
 
     let mut bad_digest = options(MacOsArchitecture::Arm64);
     bad_digest.sidecars.caddy.sha256 = "not-a-digest".into();
-    assert!(
-        build_host_setup_plan(&bad_digest)
-            .unwrap_err()
-            .to_string()
-            .contains("digest")
-    );
+    assert!(build_host_setup_plan(&bad_digest)
+        .unwrap_err()
+        .to_string()
+        .contains("digest"));
 
     let mut duplicate = build_host_setup_plan(&options(MacOsArchitecture::Arm64)).unwrap();
     duplicate.artifacts.push(duplicate.artifacts[0].clone());
-    assert!(
-        validate_host_setup_plan(&duplicate)
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate")
-    );
+    assert!(validate_host_setup_plan(&duplicate)
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate"));
 }
 
 #[test]
@@ -611,6 +580,17 @@ fn commands(healthy: bool, interfaces: Vec<NetworkInterface>) -> FakeCommands {
 }
 
 fn legacy_manifest_bytes(plan: &HostSetupPlan) -> Vec<u8> {
+    // Schema 1 predates the pf self-heal job: only the three original
+    // artifacts are present.
+    let artifacts: Vec<_> = plan
+        .manifest
+        .artifacts
+        .iter()
+        .filter(|artifact| {
+            artifact.path != PathBuf::from("/Library/LaunchDaemons/dev.owndomains.pf.plist")
+        })
+        .cloned()
+        .collect();
     serde_json::to_vec_pretty(&serde_json::json!({
         "schemaVersion": 1,
         "userName": plan.manifest.user_name,
@@ -618,7 +598,7 @@ fn legacy_manifest_bytes(plan: &HostSetupPlan) -> Vec<u8> {
         "backupDirectory": plan.manifest.backup_directory,
         "interface": "en0",
         "lanAddress": "192.168.1.20",
-        "artifacts": plan.manifest.artifacts,
+        "artifacts": artifacts,
         "sidecars": plan.manifest.sidecars,
     }))
     .unwrap()
@@ -634,14 +614,13 @@ fn inspector_uses_only_fixed_bounded_commands_for_a_valid_installation() {
     };
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let calls = commands.calls.lock().unwrap();
-    assert!(
-        calls
-            .iter()
-            .all(|call| call.program.is_absolute() && call.timeout <= Duration::from_secs(2))
-    );
+    assert!(calls
+        .iter()
+        .all(|call| call.program.is_absolute() && call.timeout <= Duration::from_secs(2)));
     assert_eq!(
         calls
             .iter()
@@ -650,7 +629,6 @@ fn inspector_uses_only_fixed_bounded_commands_for_a_valid_installation() {
         vec![
             "/sbin/ifconfig",
             "/sbin/ifconfig",
-            "/sbin/pfctl",
             "/usr/bin/security",
             "/Applications/Own Domains.app/Contents/Resources/coredns-aarch64-apple-darwin",
             "/Applications/Own Domains.app/Contents/Resources/caddy-aarch64-apple-darwin",
@@ -660,7 +638,7 @@ fn inspector_uses_only_fixed_bounded_commands_for_a_valid_installation() {
 }
 
 #[test]
-fn inspector_treats_unprivileged_pf_inspection_as_a_warning() {
+fn inspector_reports_pf_failure_without_admin_rights_as_an_error() {
     let (plan, files) = installed_host();
     let mut commands = commands(true, vec![interface("en0", "192.168.1.20")]);
     commands.pf_permission_denied = true;
@@ -668,21 +646,24 @@ fn inspector_treats_unprivileged_pf_inspection_as_a_warning() {
         lan_address: "192.168.1.20".into(),
         ..Default::default()
     };
+    // pfctl is unreadable without admin rights, but the traffic probe is
+    // the verdict: a dead redirect is an error, never an "unverifiable" warning.
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| {
+                Err("HTTP connection failed: Connection refused (os error 61)".to_string())
+            })
             .inspect(&settings);
 
+    let pf = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "pfRedirectInactive")
+        .unwrap_or_else(|| panic!("missing pfRedirectInactive: {diagnostics:?}"));
+    assert_eq!(pf.status, DiagnosticStatus::Error);
     assert!(
         diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.status != DiagnosticStatus::Error),
-        "{diagnostics:?}"
-    );
-    assert!(
-        diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == "pfAnchorUnverifiable"
-                && diagnostic.status == DiagnosticStatus::Warning
-        }),
+            .all(|diagnostic| diagnostic.code != "pfAnchorUnverifiable"),
         "{diagnostics:?}"
     );
 }
@@ -710,6 +691,9 @@ fn inspector_reports_stable_codes_for_host_drift_and_conflicts() {
     };
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| {
+                Err("HTTP connection failed: Connection refused (os error 61)".to_string())
+            })
             .inspect(&settings);
     let codes = diagnostics
         .iter()
@@ -719,7 +703,7 @@ fn inspector_reports_stable_codes_for_host_drift_and_conflicts() {
         "resolverMismatch",
         "pfAnchorInvalid",
         "lanAddressInactive",
-        "pfAnchorInactive",
+        "pfRedirectInactive",
         "caNotTrusted",
         "sidecarDigestMismatch",
         "sidecarVersionMismatch",
@@ -740,12 +724,11 @@ fn inspector_rejects_oversized_command_output() {
     };
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
-    assert!(
-        diagnostics
-            .iter()
-            .any(|item| item.code == "inspectionFailed" && item.message.contains("64 KiB"))
-    );
+    assert!(diagnostics
+        .iter()
+        .any(|item| item.code == "inspectionFailed" && item.message.contains("64 KiB")));
 }
 
 #[test]
@@ -759,15 +742,14 @@ fn inspector_accepts_an_address_change_without_setup() {
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.code != "setupRequired"
-                && diagnostic.code != "lanIntegrationDrift")
-    );
+    assert!(diagnostics
+        .iter()
+        .all(|diagnostic| diagnostic.code != "setupRequired"
+            && diagnostic.code != "lanIntegrationDrift"));
 }
 
 #[test]
@@ -792,6 +774,7 @@ fn inspector_accepts_switching_to_another_covered_interface() {
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -814,6 +797,7 @@ fn inspector_ignores_an_unused_newly_appeared_interface() {
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -836,6 +820,7 @@ fn inspector_prefers_a_covered_interface_when_an_uncovered_interface_shares_the_
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -857,6 +842,7 @@ fn inspector_reports_anchor_content_drift() {
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -880,6 +866,7 @@ fn inspector_reports_one_diagnostic_for_an_uncovered_selected_interface() {
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert_eq!(
@@ -897,11 +884,9 @@ fn inspector_reports_one_diagnostic_for_an_uncovered_selected_interface() {
             .is_some_and(|remedy| remedy.contains("Run setup once"))),
         "{diagnostics:?}"
     );
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.code != "lanAddressInactive")
-    );
+    assert!(diagnostics
+        .iter()
+        .all(|diagnostic| diagnostic.code != "lanAddressInactive"));
 }
 
 #[test]
@@ -924,6 +909,7 @@ fn inspector_prefers_coverage_missing_when_covered_interfaces_are_addressless() 
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert_eq!(
@@ -934,11 +920,9 @@ fn inspector_prefers_coverage_missing_when_covered_interfaces_are_addressless() 
         1,
         "{diagnostics:?}"
     );
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.code != "lanAddressInactive")
-    );
+    assert!(diagnostics
+        .iter()
+        .all(|diagnostic| diagnostic.code != "lanAddressInactive"));
 }
 
 #[test]
@@ -956,6 +940,7 @@ fn inspector_reports_schema_one_as_setup_required() {
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -991,6 +976,7 @@ fn inspector_reports_a_tampered_schema_one_manifest_as_manual_repair() {
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -1023,6 +1009,7 @@ fn inspector_reports_a_non_regular_manifest_as_manual_repair() {
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -1049,6 +1036,7 @@ fn inspector_reports_an_unreadable_manifest_as_manual_repair() {
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -1087,6 +1075,7 @@ fn inspector_rejects_a_manifest_artifact_digest_mismatch() {
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -1115,6 +1104,7 @@ fn inspector_reports_corrupt_manifest_as_setup_required_with_manual_repair() {
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -1153,6 +1143,7 @@ fn inspector_reports_structurally_invalid_manifest_as_setup_required_with_manual
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -1195,18 +1186,15 @@ fn inspector_reports_discovery_failure_instead_of_inactive_address() {
 
     let diagnostics =
         HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
             .inspect(&settings);
 
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == "inspectionFailed")
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.code != "lanAddressInactive")
-    );
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == "inspectionFailed"));
+    assert!(diagnostics
+        .iter()
+        .all(|diagnostic| diagnostic.code != "lanAddressInactive"));
 }
 
 fn temporary_directory() -> PathBuf {
@@ -1242,12 +1230,10 @@ fn system_host_filesystem_reports_metadata_reads_and_digests() {
         "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
     );
     assert!(files.sha256(&path, 4).unwrap_err().contains("hash limit"));
-    assert!(
-        files
-            .metadata(&directory.join("missing"))
-            .unwrap()
-            .is_none()
-    );
+    assert!(files
+        .metadata(&directory.join("missing"))
+        .unwrap()
+        .is_none());
     std::fs::remove_dir_all(directory).unwrap();
 }
 
@@ -1278,4 +1264,47 @@ fn system_command_runner_captures_bounded_output_and_enforces_deadlines() {
         })
         .unwrap_err();
     assert!(error.contains("did not finish"), "{error}");
+}
+
+#[test]
+fn inspector_reports_pf_redirect_inactive_when_traffic_dead_but_rules_listed() {
+    let (plan, files) = installed_host();
+    // healthy=true: pfctl -a lists rules, yet no traffic flows (the detached-anchor bug).
+    let commands = commands(true, vec![interface("en0", "192.168.1.20")]);
+    let settings = Settings {
+        lan_address: "192.168.1.20".into(),
+        ..Default::default()
+    };
+    let diagnostics =
+        HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| {
+                Err("HTTP connection failed: Connection refused (os error 61)".to_string())
+            })
+            .inspect(&settings);
+    let pf = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "pfRedirectInactive")
+        .unwrap_or_else(|| panic!("missing pfRedirectInactive: {diagnostics:?}"));
+    assert_eq!(pf.status, DiagnosticStatus::Error);
+}
+
+#[test]
+fn inspector_needs_no_admin_rights_when_redirect_traffic_flows() {
+    let (plan, files) = installed_host();
+    let mut commands = commands(true, vec![interface("en0", "192.168.1.20")]);
+    commands.pf_permission_denied = true;
+    let settings = Settings {
+        lan_address: "192.168.1.20".into(),
+        ..Default::default()
+    };
+    let diagnostics =
+        HostIntegrationInspector::new(&plan.paths, &plan.manifest.sidecars, &files, &commands)
+            .with_redirect_probe(&|_| Ok(()))
+            .inspect(&settings);
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.code.starts_with("pf")),
+        "{diagnostics:?}"
+    );
 }
