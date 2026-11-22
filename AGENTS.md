@@ -32,6 +32,7 @@ Node.js, React, TypeScript via pnpm; Rust 1.90+ via Cargo:
 - `pnpm run desktop:prepare` / `pnpm run desktop:build` — stage daemon and build the desktop app; `:arm64`/`:x86_64` variants for arch-specific macOS builds, `:linux` for the `.deb`, `:windows` for NSIS.
 - Native CLI via `cargo run -p own-domains-cli -- <setup|doctor|uninstall>`: `setup` and `uninstall` apply by default and require root (`sudo`); preview with `--dry-run`. `doctor` reports `*Unverifiable` warnings when run unprivileged.
 - `pnpm run release:preflight` / `pnpm run release:check` — distribution readiness checks.
+- `scripts/ai-task.sh <verify|verify:web|verify:native|verify:sidecars|status|stage|commit|cleanup>` — task loop; see `scripts/ai-task.sh --help`. Examples: `scripts/ai-task.sh verify`, `scripts/ai-task.sh commit "feat: ..." <paths>`.
 
 Integration tests that exercise the real sidecars need the pinned binaries under `sidecars/build/`; fetch them with `pnpm run sidecars:fetch`. Do not introduce production dependencies without prior approval.
 
