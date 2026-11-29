@@ -86,6 +86,12 @@ pub enum CliCommand {
         revision: u64,
     },
     Doctor,
+    Autostart {
+        #[command(subcommand)]
+        action: AutostartAction,
+        #[arg(long)]
+        dry_run: bool,
+    },
     Setup {
         #[arg(long)]
         dry_run: bool,
@@ -101,6 +107,13 @@ pub enum CliCommand {
         #[arg(long)]
         purge: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, Subcommand)]
+pub enum AutostartAction {
+    Enable,
+    Disable,
+    Status,
 }
 
 pub struct CommandOutput {
@@ -149,6 +162,9 @@ pub fn execute(cli: Cli) -> CommandOutput {
     if let CliCommand::Uninstall { dry_run, purge } = &cli.command {
         return execute_uninstall(!*dry_run, *purge, &state_dir);
     }
+    if let CliCommand::Autostart { action, dry_run } = &cli.command {
+        return execute_autostart(*action, *dry_run, &cli, &state_dir);
+    }
     // Root already has direct pf/file access, so diagnose in-process:
     // asking the unprivileged daemon would only produce permission-denied
     // warnings instead of real evidence.
@@ -158,17 +174,9 @@ pub fn execute(cli: Cli) -> CommandOutput {
             Err(error) => error,
         };
     }
-    let endpoint = match (&cli.socket, &cli.pipe) {
-        (Some(_), Some(_)) => return CommandOutput::error(2, "use either --socket or --pipe"),
-        (_, Some(name)) => match Endpoint::named_pipe(name.clone()) {
-            Ok(endpoint) => endpoint,
-            Err(message) => return CommandOutput::error(2, message),
-        },
-        (Some(path), None) => Endpoint::unix(path.clone()),
-        (None, None) => match Endpoint::default_for_state_dir(&state_dir) {
-            Ok(endpoint) => endpoint,
-            Err(message) => return CommandOutput::error(2, message),
-        },
+    let endpoint = match endpoint_for(&cli, &state_dir) {
+        Ok(endpoint) => endpoint,
+        Err(output) => return output,
     };
     // Start waits for sidecar readiness inside the daemon (two bounded
     // probes plus spawn margin); cold boots observed near 30 s, so the
@@ -200,6 +208,187 @@ pub fn execute(cli: Cli) -> CommandOutput {
         Err(ClientError::DaemonUnavailable { .. }) => run_offline(&cli, &state_dir, &endpoint),
         Err(error) => client_error(error),
     }
+}
+
+fn endpoint_for(cli: &Cli, state_dir: &Path) -> Result<Endpoint, CommandOutput> {
+    match (&cli.socket, &cli.pipe) {
+        (Some(_), Some(_)) => Err(CommandOutput::error(2, "use either --socket or --pipe")),
+        (_, Some(name)) => match Endpoint::named_pipe(name.clone()) {
+            Ok(endpoint) => Ok(endpoint),
+            Err(message) => Err(CommandOutput::error(2, message)),
+        },
+        (Some(path), None) => Ok(Endpoint::unix(path.clone())),
+        (None, None) => match Endpoint::default_for_state_dir(state_dir) {
+            Ok(endpoint) => Ok(endpoint),
+            Err(message) => Err(CommandOutput::error(2, message)),
+        },
+    }
+}
+
+/// Headless autostart at OS login for CLI users. The OS entry is separate
+/// from the desktop app's login item; both share the daemon `launchOnLogin`
+/// flag. Settings persist before the OS entry syncs, so a stale revision
+/// surfaces before any host change.
+fn execute_autostart(
+    action: AutostartAction,
+    dry_run: bool,
+    cli: &Cli,
+    state_dir: &Path,
+) -> CommandOutput {
+    if cfg!(target_os = "windows") {
+        return CommandOutput::error(3, "autostart is not supported on Windows yet");
+    }
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        return CommandOutput::error(3, "autostart is unsupported on this platform");
+    }
+    let stored = SettingsStore::new(state_dir).load().unwrap_or_default();
+    if matches!(action, AutostartAction::Status) {
+        return match crate::platform::autostart::probe() {
+            Ok(entries) => render_autostart(
+                stored.launch_on_login(),
+                stored.revision,
+                entries.cli_enabled,
+                entries.app_present,
+                false,
+                cli.json,
+            ),
+            Err(error) => {
+                CommandOutput::error(4, format!("unable to probe login entries: {error}"))
+            }
+        };
+    }
+    let enabled = matches!(action, AutostartAction::Enable);
+    let revision = stored.revision;
+    if dry_run {
+        let entries = crate::platform::autostart::probe().ok();
+        return render_autostart(
+            enabled,
+            revision + 1,
+            entries
+                .map(|entries| entries.cli_enabled || enabled)
+                .unwrap_or(enabled),
+            entries.map(|entries| entries.app_present).unwrap_or(false),
+            true,
+            cli.json,
+        );
+    }
+    let updated = match set_launch_on_login_live(cli, state_dir, enabled, revision) {
+        Ok(settings) => settings,
+        Err(output) => return output,
+    };
+    if let Err(error) = crate::platform::autostart::set_enabled(
+        enabled,
+        &crate::platform::daemon_executable(),
+        state_dir,
+    ) {
+        return CommandOutput::error(
+            4,
+            format!("saved launchOnLogin but the OS entry failed: {error}",),
+        );
+    }
+    match crate::platform::autostart::probe() {
+        Ok(entries) => render_autostart(
+            updated.launch_on_login(),
+            updated.revision,
+            entries.cli_enabled,
+            entries.app_present,
+            false,
+            cli.json,
+        ),
+        Err(error) => CommandOutput::error(4, format!("entry synced but probing failed: {error}")),
+    }
+}
+
+fn set_launch_on_login_live(
+    cli: &Cli,
+    state_dir: &Path,
+    enabled: bool,
+    revision: u64,
+) -> Result<Settings, CommandOutput> {
+    let endpoint = endpoint_for(cli, state_dir)?;
+    match Client::with_timeout(&endpoint, Duration::from_secs(15)) {
+        Ok(client) => {
+            let current = match client.request(Command::List) {
+                Ok(CommandResult::Settings(settings)) => settings,
+                Ok(_) => {
+                    return Err(CommandOutput::error(
+                        4,
+                        "daemon returned unexpected list result",
+                    ));
+                }
+                Err(error) => return Err(client_error(error)),
+            };
+            match client.request(Command::UpdateAutostart {
+                enabled,
+                expected_revision: current.revision,
+            }) {
+                Ok(CommandResult::Mutation(mutation)) => Ok(mutation.settings),
+                Ok(_) => Err(CommandOutput::error(
+                    4,
+                    "daemon returned unexpected mutation result",
+                )),
+                Err(error) => Err(client_error(error)),
+            }
+        }
+        Err(ClientError::DaemonUnavailable { .. }) => {
+            let _lock = match ProcessLock::acquire(state_dir) {
+                Ok(lock) => lock,
+                Err(error) => return Err(CommandOutput::error(4, error)),
+            };
+            let state = DaemonState::new(
+                DomainService::new(SettingsStore::new(state_dir)),
+                Arc::new(UnavailableRuntimeBackend),
+            );
+            match state.handle(own_domains_protocol::RequestEnvelope {
+                protocol_version: own_domains_protocol::PROTOCOL_VERSION,
+                request_id: "autostart".into(),
+                command: Command::UpdateAutostart {
+                    enabled,
+                    expected_revision: revision,
+                },
+            }) {
+                own_domains_protocol::ResponseEnvelope {
+                    result: Ok(CommandResult::Mutation(mutation)),
+                    ..
+                } => Ok(mutation.settings),
+                own_domains_protocol::ResponseEnvelope { result: Ok(_), .. } => Err(
+                    CommandOutput::error(4, "daemon returned unexpected mutation result"),
+                ),
+                own_domains_protocol::ResponseEnvelope {
+                    result: Err(error), ..
+                } => Err(protocol_error(error)),
+            }
+        }
+        Err(error) => Err(client_error(error)),
+    }
+}
+
+fn render_autostart(
+    launch_on_login: bool,
+    revision: u64,
+    cli_enabled: bool,
+    app_present: bool,
+    dry_run: bool,
+    json: bool,
+) -> CommandOutput {
+    let flag = if launch_on_login {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    let cli_entry = if cli_enabled { "enabled" } else { "disabled" };
+    let app_entry = if app_present { "present" } else { "absent" };
+    if json {
+        return CommandOutput::success(format!(
+            "{{\n  \"launchOnLogin\": {launch_on_login},\n  \"revision\": {revision},\n  \"cliEntry\": \"{cli_entry}\",\n  \"appEntry\": \"{app_entry}\",\n  \"dryRun\": {dry_run}\n}}\n"
+        ));
+    }
+    let prefix = if dry_run { "dry run: " } else { "" };
+    CommandOutput::success(format!(
+        "{prefix}launchOnLogin: {flag} (revision {revision})\n{prefix}cli entry ({}): {cli_entry}\n{prefix}app entry ({}): {app_entry}\n",
+        crate::platform::autostart::CLI_LOGIN_LABEL,
+        crate::platform::autostart::APP_LOGIN_ITEM_NAME,
+    ))
 }
 
 fn render_preview(preview: &SetupPreview) -> String {
@@ -731,5 +920,4 @@ mod tests {
         assert!(doctor_prefers_in_process(0));
         assert!(!doctor_prefers_in_process(501));
     }
-
 }

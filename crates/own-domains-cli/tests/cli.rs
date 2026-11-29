@@ -387,3 +387,107 @@ fn offline_doctor_json_reports_diagnostics_array() {
         output.stdout
     );
 }
+
+#[test]
+fn autostart_parses_enable_disable_status_with_dry_run() {
+    for action in ["enable", "disable", "status"] {
+        let cli = Cli::try_parse_from(["own-domains", "autostart", action]).unwrap();
+        assert!(
+            matches!(cli.command, CliCommand::Autostart { .. }),
+            "{action}"
+        );
+    }
+    let preview = Cli::try_parse_from(["own-domains", "autostart", "--dry-run", "enable"]).unwrap();
+    assert!(matches!(
+        preview.command,
+        CliCommand::Autostart { dry_run: true, .. }
+    ));
+}
+
+#[cfg(unix)]
+static AUTOSTART_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(unix)]
+fn with_temp_home(label: &str, run: impl FnOnce(&std::path::Path, &std::path::Path)) {
+    let _guard = AUTOSTART_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = fresh_state_dir(label);
+    let home = std::env::temp_dir().join(format!("od-cli-home-{label}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let previous_home = std::env::var_os("HOME");
+    let previous_xdg = std::env::var_os("XDG_CONFIG_HOME");
+    unsafe {
+        std::env::set_var("HOME", &home);
+        std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
+    }
+    run(&state, &home);
+    unsafe {
+        match previous_home {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+        match previous_xdg {
+            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+    }
+    std::fs::remove_dir_all(state).unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn autostart_status_offline_reports_flag_and_both_entries() {
+    with_temp_home("status", |state, _home| {
+        let output = execute(
+            Cli::try_parse_from([
+                "own-domains",
+                "--state-dir",
+                state.to_str().unwrap(),
+                "autostart",
+                "status",
+            ])
+            .unwrap(),
+        );
+        assert_eq!(output.exit_code, 0, "stderr: {}", output.stderr);
+        assert!(
+            output.stdout.contains("launchOnLogin: disabled"),
+            "{:?}",
+            output.stdout
+        );
+        assert!(
+            output.stdout.contains("cli entry") && output.stdout.contains("disabled"),
+            "{:?}",
+            output.stdout
+        );
+        assert!(
+            output.stdout.contains("app entry") && output.stdout.contains("absent"),
+            "{:?}",
+            output.stdout
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn autostart_enable_dry_run_changes_nothing() {
+    with_temp_home("dry-run", |state, _home| {
+        let before = SettingsStore::new(state).load().unwrap();
+        let output = execute(
+            Cli::try_parse_from([
+                "own-domains",
+                "--state-dir",
+                state.to_str().unwrap(),
+                "autostart",
+                "--dry-run",
+                "enable",
+            ])
+            .unwrap(),
+        );
+        assert_eq!(output.exit_code, 0, "stderr: {}", output.stderr);
+        assert!(output.stdout.contains("dry run"), "{:?}", output.stdout);
+        let after = SettingsStore::new(state).load().unwrap();
+        assert_eq!(before, after);
+    });
+}

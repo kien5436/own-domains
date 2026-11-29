@@ -4,6 +4,7 @@
 ))]
 mod unsupported;
 
+pub(crate) mod autostart;
 #[cfg(target_os = "macos")]
 mod macos;
 

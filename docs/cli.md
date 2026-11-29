@@ -8,11 +8,28 @@ cargo run -p own-domains-cli --bin own-domains -- --state-dir .own-domains statu
 cargo run -p own-domains-cli --bin own-domains -- --state-dir .own-domains add shop.own --port 3000 --revision 0 --https
 ```
 
-The command surface is `start`, `stop`, `status`, `list`, `add`, `edit`, `enable`, `disable`, `remove`, `doctor`, `setup`, and `uninstall`. Use `--json` for one machine-readable protocol result on stdout. Mutation commands require `--revision` to prevent stale writes. `--state-dir` may be omitted: the CLI then uses the platform default (`%LOCALAPPDATA%\OwnDomains` on Windows, `~/Library/Application Support/OwnDomains` on macOS, `$XDG_STATE_HOME/own-domains` or `~/.local/state/own-domains` on Linux), the same directory the desktop app uses by default.
+The command surface is `start`, `stop`, `status`, `list`, `add`, `edit`, `enable`, `disable`, `remove`, `doctor`, `setup`, `uninstall`, and `autostart`. Use `--json` for one machine-readable protocol result on stdout. Mutation commands require `--revision` to prevent stale writes. `--state-dir` may be omitted: the CLI then uses the platform default (`%LOCALAPPDATA%\OwnDomains` on Windows, `~/Library/Application Support/OwnDomains` on macOS, `$XDG_STATE_HOME/own-domains` or `~/.local/state/own-domains` on Linux), the same directory the desktop app uses by default.
 
 When no daemon is running, reads report a stopped runtime and mutations take the exclusive state lock, save through the same daemon command handler, print `saved; runtime stopped`, and exit without starting DNS or proxy services. `start` launches `own-domains-daemon`; set `OWN_DOMAINS_DAEMON` to an explicit binary path when it is not on `PATH`.
 
 `start` activates the bundled CoreDNS and Caddy sidecars behind the host integration installed by privileged setup (macOS, Ubuntu, and Windows).
+
+## Autostart at login
+
+Headless autostart for CLI users: the daemon starts at OS login with no window. The CLI manages its own OS entry, separate from the desktop app's login item; both flip the shared daemon `launchOnLogin` flag:
+
+```sh
+own-domains autostart status
+own-domains autostart --dry-run enable
+own-domains autostart enable
+own-domains autostart disable
+```
+
+- macOS writes `~/Library/LaunchAgents/app.owndomains.daemon.plist` (`RunAtLoad`, daemon plus `--state-dir`) and loads it with `launchctl bootstrap gui/<uid>`.
+- Linux writes `~/.config/systemd/user/own-domains-daemon.service` and runs `systemctl --user daemon-reload` plus `enable`.
+- Windows returns an actionable error; autostart there is pending.
+
+`status` never mutates and reports the settings flag plus both entries (`cli entry`, `app entry`). Enabling both entries is safe: at login the second starter attaches to the already-running daemon (`connect_or_launch`) or loses the daemon process lock, converging on one daemon. No `sudo` is needed: entries live in the user's LaunchAgents dir or user systemd manager. `--dry-run` previews without touching settings or the OS.
 
 ## macOS sidecar layout
 
