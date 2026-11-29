@@ -199,3 +199,10 @@ fn socket_modify_on_our_sock_also_triggers_a_reprobe() {
         SocketChange::Modified
     ));
 }
+
+#[test]
+fn autostart_menu_entry_has_a_stable_id_and_label() {
+    use own_domains_desktop::lifecycle::{AUTOSTART_MENU_ID, AUTOSTART_MENU_LABEL};
+    assert_eq!(AUTOSTART_MENU_ID, "autostart");
+    assert_eq!(AUTOSTART_MENU_LABEL, "Launch at Login");
+}

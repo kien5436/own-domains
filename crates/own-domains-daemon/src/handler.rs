@@ -109,6 +109,15 @@ impl DaemonState {
                         .update_network(lan_address, upstream_dns, expected_revision);
                 mutate(&self.events, self.runtime.as_ref(), &mut inner, result)
             }
+            Command::UpdateAutostart {
+                enabled,
+                expected_revision,
+            } => {
+                let result = inner
+                    .service
+                    .set_launch_on_login(enabled, expected_revision);
+                mutate(&self.events, self.runtime.as_ref(), &mut inner, result)
+            }
             Command::Start => {
                 set_status(&self.events, &mut inner, RuntimeStatus::Starting);
                 let settings = inner.service.list().map_err(map_core_error)?;

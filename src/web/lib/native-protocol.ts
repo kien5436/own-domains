@@ -1,6 +1,6 @@
 import type { ApplyResult, Diagnostic, MappingInput, Settings } from '../../shared/types';
 
-export const NATIVE_PROTOCOL_VERSION = 2;
+export const NATIVE_PROTOCOL_VERSION = 3;
 
 export type RuntimeStatus = 'stopped' | 'starting' | 'running' | 'degraded' | 'stopping' | 'error';
 
@@ -17,7 +17,8 @@ export type NativeCommand
     | { type: 'create'; payload: { input: MappingInput; expected_revision: number } }
     | { type: 'update'; payload: { id: string; patch: Partial<Omit<MappingInput, 'id'>>; expected_revision: number } }
     | { type: 'remove'; payload: { id: string; expected_revision: number } }
-    | { type: 'updateNetwork'; payload: { lan_address: string; upstream_dns: string[]; expected_revision: number } };
+    | { type: 'updateNetwork'; payload: { lan_address: string; upstream_dns: string[]; expected_revision: number } }
+    | { type: 'updateAutostart'; payload: { enabled: boolean; expected_revision: number } };
 
 export type NativeCommandResult
   = | { type: 'snapshot'; payload: StateSnapshot }

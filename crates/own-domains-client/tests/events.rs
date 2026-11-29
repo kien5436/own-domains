@@ -92,14 +92,14 @@ fn cancelling_idle_subscription_interrupts_reader() {
 }
 #[test]
 fn rejects_incompatible_event_versions() {
-    let (path, runner) = server(vec![(b"{\"protocolVersion\":3,\"sequence\":1,\"event\":{\"type\":\"settingsChanged\",\"payload\":{\"revision\":1}}}\n".to_vec(), Duration::ZERO)]);
+    let (path, runner) = server(vec![(b"{\"protocolVersion\":99,\"sequence\":1,\"event\":{\"type\":\"settingsChanged\",\"payload\":{\"revision\":1}}}\n".to_vec(), Duration::ZERO)]);
     let mut stream = Client::connect(&own_domains_client::Endpoint::unix(path))
         .unwrap()
         .subscribe(None)
         .unwrap();
     assert!(matches!(
         stream.recv(),
-        Err(ClientError::IncompatibleVersion { received: 3, .. })
+        Err(ClientError::IncompatibleVersion { received: 99, .. })
     ));
     runner.join().unwrap();
 }

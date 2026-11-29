@@ -1,7 +1,7 @@
 use own_domains_core::{ApplyResult, Diagnostic, MappingInput, MappingPatch, Settings};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +72,10 @@ pub enum Command {
     UpdateNetwork {
         lan_address: String,
         upstream_dns: Vec<String>,
+        expected_revision: u64,
+    },
+    UpdateAutostart {
+        enabled: bool,
         expected_revision: u64,
     },
     Doctor,

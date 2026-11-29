@@ -37,6 +37,24 @@ impl Default for Settings {
     }
 }
 
+/// Login-item toggle persisted in the flattened `extra` map so schema v1
+/// payloads without the key keep deserializing with a default of false.
+pub const LAUNCH_ON_LOGIN_KEY: &str = "launchOnLogin";
+
+impl Settings {
+    pub fn launch_on_login(&self) -> bool {
+        self.extra
+            .get(LAUNCH_ON_LOGIN_KEY)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn set_launch_on_login(&mut self, enabled: bool) {
+        self.extra
+            .insert(LAUNCH_ON_LOGIN_KEY.into(), serde_json::Value::Bool(enabled));
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MappingInput {

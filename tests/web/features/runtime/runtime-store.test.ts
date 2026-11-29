@@ -39,7 +39,7 @@ function harness() {
     }),
   };
 
-  return { client, unsubscribe, set(value: StateSnapshot) { state = value }, apply(value: ApplyResult | null) { mutationApply = value }, emit: (sequence: number) => emit({ protocolVersion: 2, sequence, event: { type: 'settingsChanged', payload: { revision: sequence } } }), fail: (error: unknown = new Error('disconnected')) => fail(error) };
+  return { client, unsubscribe, set(value: StateSnapshot) { state = value }, apply(value: ApplyResult | null) { mutationApply = value }, emit: (sequence: number) => emit({ protocolVersion: 3, sequence, event: { type: 'settingsChanged', payload: { revision: sequence } } }), fail: (error: unknown = new Error('disconnected')) => fail(error) };
 }
 
 describe('RuntimeStore', () => {

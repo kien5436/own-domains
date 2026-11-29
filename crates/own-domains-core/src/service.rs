@@ -126,6 +126,17 @@ impl DomainService {
         })
     }
 
+    pub fn set_launch_on_login(
+        &self,
+        enabled: bool,
+        expected_revision: u64,
+    ) -> CoreResult<Settings> {
+        self.mutate(expected_revision, move |mut settings| {
+            settings.set_launch_on_login(enabled);
+            Ok(settings)
+        })
+    }
+
     fn mutate(
         &self,
         expected_revision: u64,

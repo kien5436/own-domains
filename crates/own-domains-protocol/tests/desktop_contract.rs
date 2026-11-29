@@ -46,6 +46,10 @@ fn desktop_wire_contract_matches_rust_serialization() {
             upstream_dns: vec!["1.1.1.1".into()],
             expected_revision: 3,
         },
+        Command::UpdateAutostart {
+            enabled: true,
+            expected_revision: 4,
+        },
     ];
     let results = vec![
         CommandResult::Snapshot(snapshot.clone()),

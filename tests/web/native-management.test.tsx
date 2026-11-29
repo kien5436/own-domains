@@ -69,7 +69,7 @@ it('manages domains and network through IPC without HTTP and shows stopped truth
   expect(screen.getByText(/pending: desired 6, applied 0/)).toBeInTheDocument();
   expect(screen.getByRole('alert')).toHaveTextContent('reload failed');
   state = { ...state, settings: { ...state.settings, revision: 9, mappings: [{ id: 'cli', hostname: 'cli.own', upstreamPort: 8080, enabled: true, tls: false }] }, desiredRevision: 9, latestEventSequence: 9 };
-  emit({ protocolVersion: 2, sequence: 9, event: { type: 'settingsChanged', payload: { revision: 9 } } });
+  emit({ protocolVersion: 3, sequence: 9, event: { type: 'settingsChanged', payload: { revision: 9 } } });
   await user.click(screen.getByRole('button', { name: 'Dashboard' }));
   await screen.findByText('cli.own'); expect(screen.queryByText(/Revision/)).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Stop routing' }));
@@ -337,7 +337,7 @@ it('syncs the tray label whenever the routing status changes', async () => {
   await screen.findByRole('button', { name: 'Stop routing' });
   await waitFor(() => expect(synced).toEqual(['running']));
   state = { ...state, runtimeStatus: 'stopped', latestEventSequence: 3 };
-  emit({ protocolVersion: 2, sequence: 3, event: { type: 'settingsChanged', payload: { revision: 2 } } });
+  emit({ protocolVersion: 3, sequence: 3, event: { type: 'settingsChanged', payload: { revision: 2 } } });
   await screen.findByRole('button', { name: 'Start routing' });
   await waitFor(() => expect(synced).toEqual(['running', 'stopped']));
   view.unmount();

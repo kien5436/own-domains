@@ -16,7 +16,7 @@ import { useTheme } from '../features/theme/use-theme';
 import type { RuntimeStore } from '../features/runtime/runtime-store';
 import { errorMessage, isRoutingActive, type RuntimeStatus } from '../lib/native-protocol';
 
-export function NativeApp({ store, onStart, onStop, onQuit, onError, onShowAbout, onRoutingChanged, onSyncTray }: { store: RuntimeStore; onStart: () => Promise<void>; onStop: () => Promise<void>; onQuit: () => Promise<void>; onError?: (handler: (error: unknown) => void) => Promise<() => void>; onShowAbout?: (handler: () => void) => Promise<() => void>; onRoutingChanged?: (handler: (status: RuntimeStatus) => void) => Promise<() => void>; onSyncTray?: (status: RuntimeStatus) => Promise<void> }) {
+export function NativeApp({ store, onStart, onStop, onQuit, onError, onShowAbout, onRoutingChanged, onSyncTray, onAutostartSet }: { store: RuntimeStore; onStart: () => Promise<void>; onStop: () => Promise<void>; onQuit: () => Promise<void>; onError?: (handler: (error: unknown) => void) => Promise<() => void>; onShowAbout?: (handler: () => void) => Promise<() => void>; onRoutingChanged?: (handler: (status: RuntimeStatus) => void) => Promise<() => void>; onSyncTray?: (status: RuntimeStatus) => Promise<void>; onAutostartSet?: (enabled: boolean) => Promise<void> }) {
   const state = useRuntime(store);
   const { resolved } = useTheme();
   const logoUrl = 'dark' === resolved ? logoDarkUrl : logoLightUrl;
@@ -154,7 +154,31 @@ export function NativeApp({ store, onStart, onStop, onQuit, onError, onShowAbout
 
     return <div className="grid items-start gap-6">
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900"><h2 className="mb-3 text-lg font-semibold">Network settings</h2><NetworkSettingsEditor busy={busy} initial={snapshot.settings} key={revision} onSave={(network) => store.mutate({ type: 'updateNetwork', payload: { lan_address: network.lanAddress, upstream_dns: network.upstreamDns, expected_revision: network.revision } })} /></section>
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900"><h2 className="mb-3 text-lg font-semibold">Startup</h2><AutostartToggle busy={busy} enabled={snapshot.settings.launchOnLogin ?? false} revision={revision} /></section>
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900"><h2 className="mb-3 text-lg font-semibold">Appearance</h2><ThemeSelector /></section>
+    </div>;
+  }
+
+  function AutostartToggle({ busy: toggleBusy, enabled, revision: toggleRevision }: { busy: boolean; enabled: boolean; revision: number }) {
+    async function toggle() {
+      setActionError('');
+      const next = !enabled;
+
+      try {
+        // Daemon first: a stale revision surfaces before the OS login item changes.
+        await store.mutate({ type: 'updateAutostart', payload: { enabled: next, expected_revision: toggleRevision } });
+        await onAutostartSet?.(next);
+      }
+      catch (error) {
+        setActionError(errorMessage(error));
+      }
+    }
+
+    return <div className="flex items-center justify-between gap-3">
+      <span className="text-sm text-slate-600 dark:text-slate-300" id="autostart-label">Launch at login, minimized to the tray.</span>
+      <button aria-checked={enabled} aria-labelledby="autostart-label" className="relative h-6 w-11 shrink-0 rounded-full bg-slate-300 transition-colors aria-checked:bg-primary dark:bg-slate-700" disabled={toggleBusy || !onAutostartSet} onClick={() => void toggle()} role="switch" type="button">
+        <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${enabled ? 'left-[22px]' : 'left-0.5'}`} />
+      </button>
     </div>;
   }
 

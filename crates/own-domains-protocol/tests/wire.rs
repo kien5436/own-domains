@@ -38,6 +38,10 @@ fn commands_use_tagged_camel_case_wire_format() {
             upstream_dns: vec!["1.1.1.1".into()],
             expected_revision: 1,
         },
+        Command::UpdateAutostart {
+            enabled: true,
+            expected_revision: 1,
+        },
         Command::Doctor,
     ];
     let expected = [
@@ -51,6 +55,7 @@ fn commands_use_tagged_camel_case_wire_format() {
         "update",
         "remove",
         "updateNetwork",
+        "updateAutostart",
         "doctor",
     ];
     for (command, command_type) in commands.into_iter().zip(expected) {
@@ -62,11 +67,11 @@ fn commands_use_tagged_camel_case_wire_format() {
 
 #[test]
 fn validates_versions_and_echoes_request_ids() {
-    for received in [0, 1, 3] {
+    for received in [0, 1, 2] {
         assert_eq!(
             validate_version(received),
             Err(ProtocolError::IncompatibleVersion {
-                supported: 2,
+                supported: 3,
                 received
             })
         );

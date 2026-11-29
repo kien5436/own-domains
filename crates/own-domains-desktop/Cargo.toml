@@ -9,6 +9,7 @@ own-domains-client = { path = "../own-domains-client" }
 own-domains-core = { path = "../own-domains-core" }
 own-domains-protocol = { path = "../own-domains-protocol" }
 serde = { version = "1.0.229", features = ["derive"] }
+tauri-plugin-autostart = { version = "2", optional = true }
 
 [dev-dependencies]
 own-domains-daemon = { path = "../own-domains-daemon" }
@@ -17,7 +18,7 @@ uuid = { version = "1.28.0", features = ["v4"] }
 
 [features]
 default = []
-desktop = ["dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:notify"]
+desktop = ["dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:tauri-plugin-autostart", "dep:notify"]
 
 [dependencies.tauri]
 version = "=2.12.4"

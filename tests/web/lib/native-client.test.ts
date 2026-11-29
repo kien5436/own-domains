@@ -5,7 +5,7 @@ import type { EventEnvelope } from '../../../src/web/lib/native-protocol';
 it('buffers events delivered before the subscription ID and removes listeners on cleanup', async () => {
   const handlers = new Map<string, (event: { payload: unknown }) => void>();
   const removed: string[] = [];
-  const event: EventEnvelope = { protocolVersion: 2, sequence: 4, event: { type: 'settingsChanged', payload: { revision: 4 } } };
+  const event: EventEnvelope = { protocolVersion: 3, sequence: 4, event: { type: 'settingsChanged', payload: { revision: 4 } } };
   const transport: NativeTransport = {
     listen(name, handler) {
       handlers.set(name, handler as (event: { payload: unknown }) => void);

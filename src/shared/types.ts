@@ -12,6 +12,8 @@ export type Settings = {
   lanAddress: string;
   upstreamDns: string[];
   mappings: DomainMapping[];
+  /** Persisted via the daemon `extra.launchOnLogin` key; controls the OS login item. */
+  launchOnLogin?: boolean;
 };
 
 export type ApplyResult = {

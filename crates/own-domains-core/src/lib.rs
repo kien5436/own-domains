@@ -10,8 +10,8 @@ mod validation;
 pub use dns::{DnsConfigOptions, build_corefile};
 pub use error::{CoreError, CoreResult};
 pub use model::{
-    ApplyResult, ApplyStatus, Diagnostic, DiagnosticStatus, DomainMapping, MappingInput,
-    MappingPatch, Settings,
+    ApplyResult, ApplyStatus, Diagnostic, DiagnosticStatus, DomainMapping, LAUNCH_ON_LOGIN_KEY,
+    MappingInput, MappingPatch, Settings,
 };
 pub use paths::default_state_dir;
 pub use proxy::{ProxyConfigOptions, build_proxy_config};
