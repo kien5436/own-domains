@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import contract from '../../fixtures/ipc/desktop-contract.json';
-import { errorMessage, type NativeCommand, type NativeCommandResult } from '../../../src/web/lib/native-protocol';
+import { errorMessage, isRoutingActive, type NativeCommand, type NativeCommandResult } from '../../../src/web/lib/native-protocol';
 
 it('sends exactly the Rust version-2 command payloads, including snake_case revision fields', () => {
   const commands: NativeCommand[] = [
@@ -26,6 +26,14 @@ it('parses offline and degraded mutation results from the Rust contract', () => 
   expect(degraded).toMatchObject({ type: 'mutation', payload: { apply: { status: 'error', appliedRevision: 0, desiredRevision: 1 } } });
   expect(contract.events[3]).toMatchObject({ protocolVersion: 2, event: { type: 'runtimeChanged', payload: { status: 'degraded' } } });
   expect(contract.errors[0]).toEqual({ code: 'incompatibleVersion', supported: 2, received: 1 });
+});
+it('maps runtime states to routing activity for tray and store sync', () => {
+  expect(isRoutingActive('running')).toBe(true);
+  expect(isRoutingActive('starting')).toBe(true);
+  expect(isRoutingActive('degraded')).toBe(true);
+  expect(isRoutingActive('stopped')).toBe(false);
+  expect(isRoutingActive('stopping')).toBe(false);
+  expect(isRoutingActive('error')).toBe(false);
 });
 it('shows actionable messages for Rust protocol errors without losing the conflict distinction', () => {
   const messages = contract.errors.map((error) => errorMessage({ code: 'protocol', error }));

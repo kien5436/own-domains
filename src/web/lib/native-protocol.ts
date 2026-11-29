@@ -4,6 +4,10 @@ export const NATIVE_PROTOCOL_VERSION = 2;
 
 export type RuntimeStatus = 'stopped' | 'starting' | 'running' | 'degraded' | 'stopping' | 'error';
 
+export function isRoutingActive(status: RuntimeStatus): boolean {
+  return 'running' === status || 'starting' === status || 'degraded' === status;
+}
+
 export type MutationResult = { settings: Settings; apply: ApplyResult | null };
 
 export type StateSnapshot = { settings: Settings; runtimeStatus: RuntimeStatus; desiredRevision: number; appliedRevision: number; diagnostics: Diagnostic[]; latestEventSequence: number };

@@ -3,13 +3,21 @@ use crate::lifecycle::about_menu_label;
 use crate::{
     bridge::{BridgeError, DesktopBridge, DesktopPaths},
     lifecycle::{
-        ABOUT_MENU_ID, DesktopLifecycle, LifecycleBackend, QUIT_MENU_ID, SHOW_ABOUT_EVENT,
-        SHOW_MENU_ID, WindowActions, about_credits, app_version, handle_menu_action,
+        ABOUT_MENU_ID, DesktopLifecycle, LifecycleBackend, QUIT_MENU_ID, ROUTING_CHANGED_EVENT,
+        ROUTING_MENU_ID, SHOW_ABOUT_EVENT, SHOW_MENU_ID, START_ROUTING_LABEL, SocketChange,
+        WindowActions, about_credits, app_version, handle_menu_action, handle_routing_action,
+        is_routing_active, routing_label, socket_file_touched, tray_refresh_needed,
     },
     subscription::Subscriptions,
 };
+use notify::Watcher as _;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Only one socket follower at a time: modify noise can queue several
+/// triggers while a follower is already blocked in its event loop.
+static FOLLOWING: AtomicBool = AtomicBool::new(false);
 use own_domains_client::{Client, ClientError, connect_or_launch, stop_and_wait};
-use own_domains_protocol::{Command, CommandResult};
+use own_domains_protocol::{Command, CommandResult, Event, RuntimeStatus};
 use serde::Serialize;
 use std::{
     path::PathBuf,
@@ -34,6 +42,8 @@ struct DesktopState {
     subscriptions: Mutex<Subscriptions>,
     operation: Mutex<()>,
     last_error: Mutex<Option<BridgeError>>,
+    routing_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    routing_label: Mutex<String>,
 }
 #[derive(Clone)]
 struct Host(tauri::AppHandle);
@@ -107,12 +117,189 @@ fn lifecycle_error(error: own_domains_client::LifecycleError) -> BridgeError {
         },
     }
 }
+
+fn probe_runtime_status(app: &tauri::AppHandle) -> RuntimeStatus {
+    let endpoint = app.state::<DesktopState>().paths.endpoint.clone();
+    let Ok(bridge) = DesktopBridge::connect(&endpoint) else {
+        return RuntimeStatus::Stopped;
+    };
+    match bridge.request(Command::Snapshot) {
+        Ok(CommandResult::Snapshot(snapshot)) => snapshot.runtime_status,
+        _ => RuntimeStatus::Stopped,
+    }
+}
+
+fn refresh_routing_menu(app: &tauri::AppHandle, status: &RuntimeStatus) {
+    let state = app.state::<DesktopState>();
+    let label = routing_label(status);
+    let mut current = state
+        .routing_label
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !tray_refresh_needed(&current, status) {
+        return;
+    }
+    if let Some(item) = state
+        .routing_item
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        && item.set_text(label).is_ok()
+    {
+        *current = label.to_owned();
+    }
+}
+
+fn refresh_routing_label(app: &tauri::AppHandle) {
+    let status = probe_runtime_status(app);
+    refresh_routing_menu(app, &status);
+}
+
+fn emit_routing_status(app: &tauri::AppHandle, status: &RuntimeStatus) {
+    let _ = app.emit_to("main", ROUTING_CHANGED_EVENT, status);
+    refresh_routing_menu(app, status);
+}
+
+/// Follows one daemon lifetime: live events until the socket dies, starting
+/// from the subscription's guaranteed initial snapshot so nothing sent
+/// between connect and subscribe is missed. Birth/death detection belongs to
+/// the file watcher; the bounded rendezvous below only bridges the
+/// bind-to-accept window of a starting daemon and always terminates.
+fn follow_daemon_socket(app: &tauri::AppHandle) {
+    if FOLLOWING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let endpoint = app.state::<DesktopState>().paths.endpoint.clone();
+    let mut attempts = 0;
+    let mut stream = loop {
+        match DesktopBridge::connect(&endpoint)
+            .and_then(|bridge| bridge.client.subscribe(None).map_err(BridgeError::from))
+        {
+            Ok(stream) => break stream,
+            Err(_) if attempts < 100 => {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => {
+                FOLLOWING.store(false, Ordering::SeqCst);
+                emit_routing_status(app, &RuntimeStatus::Stopped);
+                return;
+            }
+        }
+    };
+    loop {
+        match stream.recv() {
+            Ok(envelope) => {
+                let status = match &envelope.event {
+                    Event::RuntimeChanged { status } => Some(status.clone()),
+                    Event::Snapshot(snapshot) => Some(snapshot.runtime_status.clone()),
+                    Event::ResyncRequired { snapshot } => Some(snapshot.runtime_status.clone()),
+                    _ => None,
+                };
+                if let Some(status) = status {
+                    emit_routing_status(app, &status);
+                }
+            }
+            Err(_) => {
+                FOLLOWING.store(false, Ordering::SeqCst);
+                emit_routing_status(app, &RuntimeStatus::Stopped);
+                return;
+            }
+        }
+    }
+}
+
+fn socket_watch_target(app: &tauri::AppHandle) -> Option<(PathBuf, std::ffi::OsString)> {
+    match &app.state::<DesktopState>().paths.endpoint {
+        own_domains_protocol::Endpoint::Unix(path) => Some((
+            path.parent()?.to_path_buf(),
+            path.file_name()?.to_os_string(),
+        )),
+        _ => None,
+    }
+}
+
+/// Event-driven sync for changes made outside the desktop app: the daemon
+/// creates its socket on bind and removes it on exit, so watching the state
+/// dir surfaces CLI start/stop with no polling. Named-pipe platforms keep the
+/// existing action-driven refresh only.
+fn supervise_daemon_socket(app: &tauri::AppHandle) {
+    let Some((dir, name)) = socket_watch_target(app) else {
+        return;
+    };
+    let handle = app.clone();
+    if let Err(error) = std::thread::Builder::new()
+        .name("daemon-socket-watch".into())
+        .spawn(move || {
+            let (events_tx, events_rx) = std::sync::mpsc::channel();
+            let mut watcher = match notify::recommended_watcher(
+                move |result: Result<notify::Event, notify::Error>| {
+                    let _ = events_tx.send(result);
+                },
+            ) {
+                Ok(watcher) => watcher,
+                Err(error) => {
+                    eprintln!("daemon socket watch failed: {error}");
+                    return;
+                }
+            };
+            if let Err(error) = watcher.watch(&dir, notify::RecursiveMode::NonRecursive) {
+                eprintln!("daemon socket watch failed: {error}");
+                return;
+            }
+            // A daemon may already run (CLI-started before this launch).
+            follow_daemon_socket(&handle);
+            while let Ok(result) = events_rx.recv() {
+                let Ok(event) = result else {
+                    // Overflow or backend error: reconcile once instead of
+                    // assuming the current state is still valid.
+                    follow_daemon_socket(&handle);
+                    continue;
+                };
+                let change = if event.kind.is_create() {
+                    SocketChange::Created
+                } else if event.kind.is_remove() {
+                    SocketChange::Removed
+                } else if event.kind.is_modify() {
+                    SocketChange::Modified
+                } else {
+                    SocketChange::Other
+                };
+                if socket_file_touched(&event.paths, &name, change) {
+                    follow_daemon_socket(&handle);
+                }
+            }
+        })
+    {
+        eprintln!("daemon socket watch failed: {error}");
+    }
+}
+
+fn dispatch_routing_toggle(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = Host(handle.clone());
+        let active = is_routing_active(&probe_runtime_status(&handle));
+        if let Err(error) = handle_routing_action(host.clone(), active) {
+            host.report(error);
+            refresh_routing_label(&handle);
+            return;
+        }
+        let status = probe_runtime_status(&handle);
+        let _ = handle.emit_to("main", ROUTING_CHANGED_EVENT, &status);
+        refresh_routing_menu(&handle, &status);
+    });
+}
 fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
     let host = Host(app.clone());
     if id == ABOUT_MENU_ID {
         let _ = app.emit_to("main", SHOW_ABOUT_EVENT, ());
         host.show();
 
+        return;
+    }
+    if id == ROUTING_MENU_ID {
+        dispatch_routing_toggle(app);
         return;
     }
     let backend = host.clone();
@@ -181,26 +368,35 @@ async fn daemon_subscribe(
         let state = app.state::<DesktopState>();
         let bridge = DesktopBridge::connect(&state.paths.endpoint)?;
         let emitter = app.clone();
-        let sink = Arc::new(move |subscription_id, event| match event {
-            Ok(envelope) => {
-                let _ = emitter.emit_to(
-                    "main",
-                    "daemon-event",
-                    EventMessage {
-                        subscription_id,
-                        envelope,
-                    },
-                );
+        let sink: Arc<
+            dyn Fn(u64, Result<own_domains_protocol::EventEnvelope, BridgeError>) + Send + Sync,
+        > = Arc::new(move |subscription_id, event| {
+            if let Ok(envelope) = &event
+                && let Event::RuntimeChanged { status } = &envelope.event
+            {
+                refresh_routing_menu(&emitter, status);
             }
-            Err(error) => {
-                let _ = emitter.emit_to(
-                    "main",
-                    "daemon-disconnected",
-                    DisconnectedMessage {
-                        subscription_id,
-                        error,
-                    },
-                );
+            match event {
+                Ok(envelope) => {
+                    let _ = emitter.emit_to(
+                        "main",
+                        "daemon-event",
+                        EventMessage {
+                            subscription_id,
+                            envelope,
+                        },
+                    );
+                }
+                Err(error) => {
+                    let _ = emitter.emit_to(
+                        "main",
+                        "daemon-disconnected",
+                        DisconnectedMessage {
+                            subscription_id,
+                            error,
+                        },
+                    );
+                }
             }
         });
         state
@@ -233,7 +429,11 @@ async fn daemon_start(
     app: tauri::AppHandle,
 ) -> Result<(), BridgeError> {
     require_main(&window)?;
-    blocking(move || Host(app).start()).await
+    let result = blocking(move || Host(app).start()).await;
+    if result.is_ok() {
+        refresh_routing_menu(window.app_handle(), &RuntimeStatus::Running);
+    }
+    result
 }
 #[tauri::command]
 async fn daemon_stop(
@@ -241,7 +441,21 @@ async fn daemon_stop(
     app: tauri::AppHandle,
 ) -> Result<(), BridgeError> {
     require_main(&window)?;
-    blocking(move || Host(app).stop()).await
+    let result = blocking(move || Host(app).stop()).await;
+    if result.is_ok() {
+        refresh_routing_menu(window.app_handle(), &RuntimeStatus::Stopped);
+    }
+    result
+}
+#[tauri::command]
+async fn desktop_sync_tray(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    status: RuntimeStatus,
+) -> Result<(), BridgeError> {
+    require_main(&window)?;
+    refresh_routing_menu(&app, &status);
+    Ok(())
 }
 #[tauri::command]
 async fn desktop_quit(
@@ -327,6 +541,8 @@ pub fn run() {
             subscriptions: Mutex::new(Subscriptions::default()),
             operation: Mutex::new(()),
             last_error: Mutex::new(None),
+            routing_item: Mutex::new(None),
+            routing_label: Mutex::new(START_ROUTING_LABEL.to_owned()),
         })
         .invoke_handler(tauri::generate_handler![
             daemon_request,
@@ -335,6 +551,7 @@ pub fn run() {
             daemon_start,
             daemon_stop,
             desktop_quit,
+            desktop_sync_tray,
             desktop_error
         ])
         .on_window_event(|window, event| {
@@ -397,8 +614,19 @@ pub fn run() {
             }
             let show =
                 MenuItem::with_id(app, SHOW_MENU_ID, "Show Own Domains", true, None::<&str>)?;
+            let routing = MenuItem::with_id(
+                app,
+                ROUTING_MENU_ID,
+                START_ROUTING_LABEL,
+                true,
+                None::<&str>,
+            )?;
             let quit = MenuItem::with_id(app, QUIT_MENU_ID, "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &quit])?;
+            let menu = Menu::with_items(app, &[&show, &routing, &quit])?;
+            *app.state::<DesktopState>()
+                .routing_item
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(routing);
             // Bundled tray icon, pre-decoded from icons/32x32.png (see
             // icons/README.md): Tauri 2.12 has no PNG loader here, and raw
             // RGBA keeps the tray independent of extra decoder crates.
@@ -426,11 +654,15 @@ pub fn run() {
                 .on_menu_event(|app, event| dispatch_menu_action(app, event.id().as_ref()))
                 .build(app)?;
             let host = Host(app.handle().clone());
+            let refresh = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 if let Err(error) = host.start() {
                     host.report(error);
                 }
+                refresh_routing_label(&refresh);
             });
+            refresh_routing_label(app.handle());
+            supervise_daemon_socket(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())

@@ -11,6 +11,7 @@ export class RuntimeStore {
   private unsubscribe?: () => Promise<void>;
   private reading?: Promise<void>;
   private dirty = false;
+  private baseline = false;
   private reconnect?: ReturnType<typeof setTimeout>;
 
   constructor(private client: NativeClient) {}
@@ -48,7 +49,11 @@ export class RuntimeStore {
     this.reading = undefined;
     this.dirty = false;
     this.sequence = -1;
-    this.publish({ snapshot: null, connection: 'connecting', error: '' });
+    // A new subscription restarts the daemon sequence from zero, so the
+    // first snapshot read is accepted unconditionally. The last snapshot
+    // stays visible while reconnecting instead of flickering the list away.
+    this.baseline = true;
+    this.publish({ connection: 'connecting', error: '' });
 
     try {
       const unsubscribe = await this.client.subscribe(null, (event) => this.event(event, generation), (error) => this.failed(error, generation));
@@ -70,8 +75,13 @@ export class RuntimeStore {
     if (generation !== this.generation) return;
     const next = ++this.generation;
 
+    // A missing daemon socket is the normal stopped state, not a fault:
+    // stay offline quietly and keep retrying instead of flashing the raw
+    // transport message on every attempt.
+    const offline = null !== error && 'object' === typeof error && 'code' in error && 'unavailable' === (error as { code: unknown }).code;
+
     this.reading = undefined;
-    this.publish({ connection: 'disconnected', busy: false, error: errorMessage(error) });
+    this.publish({ connection: 'disconnected', busy: false, error: offline ? '' : errorMessage(error) });
     const unsubscribe = this.unsubscribe;
 
     this.unsubscribe = undefined;
@@ -105,7 +115,11 @@ export class RuntimeStore {
         if ('snapshot' !== result.type) throw new Error('Daemon returned an invalid snapshot');
         const previous = this.state.snapshot;
 
-        if (!previous || result.payload.latestEventSequence >= previous.latestEventSequence) this.publish({ snapshot: result.payload });
+        if (!previous || this.baseline || result.payload.latestEventSequence >= previous.latestEventSequence) {
+          this.publish({ snapshot: result.payload });
+          this.baseline = false;
+        }
+
         this.sequence = Math.max(this.sequence, result.payload.latestEventSequence);
       } while (this.dirty);
     };

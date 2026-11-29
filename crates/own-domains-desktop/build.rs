@@ -8,6 +8,7 @@ fn main() {
             "daemon_start",
             "daemon_stop",
             "desktop_quit",
+            "desktop_sync_tray",
             "desktop_error",
         ]),
     ))

@@ -39,7 +39,7 @@ function harness() {
     }),
   };
 
-  return { client, unsubscribe, set(value: StateSnapshot) { state = value }, apply(value: ApplyResult | null) { mutationApply = value }, emit: (sequence: number) => emit({ protocolVersion: 2, sequence, event: { type: 'settingsChanged', payload: { revision: sequence } } }), fail: () => fail(new Error('disconnected')) };
+  return { client, unsubscribe, set(value: StateSnapshot) { state = value }, apply(value: ApplyResult | null) { mutationApply = value }, emit: (sequence: number) => emit({ protocolVersion: 2, sequence, event: { type: 'settingsChanged', payload: { revision: sequence } } }), fail: (error: unknown = new Error('disconnected')) => fail(error) };
 }
 
 describe('RuntimeStore', () => {
@@ -153,6 +153,36 @@ describe('RuntimeStore', () => {
     expect(store.getSnapshot().connection).toBe('disconnected');
     await expect(store.mutate({ type: 'remove', payload: { id: 'a', expected_revision: 0 } })).rejects.toBeDefined();
     expect(vi.mocked(h.client.request).mock.calls.some(([command]) => 'start' === command.type)).toBe(false);
+    await store.disconnect();
+  });
+  it('retains the last snapshot through quiet offline retries', async () => {
+    const h = harness(); const store = new RuntimeStore(h.client);
+    const absent = { code: 'unavailable', message: 'daemon unavailable at /tmp/own.sock: No such file or directory (os error 2)' };
+
+    h.set({ ...snapshot(), runtimeStatus: 'running', latestEventSequence: 5 });
+    await store.connect();
+    expect(store.getSnapshot().snapshot?.runtimeStatus).toBe('running');
+    vi.mocked(h.client.subscribe).mockRejectedValue(absent);
+    h.fail(absent);
+    await vi.waitFor(() => expect(store.getSnapshot().connection).toBe('disconnected'));
+    expect(store.getSnapshot()).toMatchObject({ connection: 'disconnected', error: '' });
+    // Past the 1s retry tick the list must still be there, not nulled.
+    await new Promise<void>((resolve) => { setTimeout(resolve, 1300) });
+    expect(store.getSnapshot().snapshot?.runtimeStatus).toBe('running');
+    await store.disconnect();
+  });
+  it('accepts a reset sequence after the daemon restarts', async () => {
+    const h = harness(); const store = new RuntimeStore(h.client);
+    const absent = { code: 'unavailable', message: 'daemon unavailable at /tmp/own.sock: No such file or directory (os error 2)' };
+
+    h.set({ ...snapshot(), runtimeStatus: 'running', latestEventSequence: 5 });
+    await store.connect();
+    expect(store.getSnapshot().snapshot?.latestEventSequence).toBe(5);
+    // Fresh daemon after CLI stop/start: sequences restart from zero.
+    h.set({ ...snapshot(), runtimeStatus: 'running', latestEventSequence: 0 });
+    h.fail(absent);
+    await vi.waitFor(() => expect(store.getSnapshot().connection).toBe('connected'), { timeout: 3000 });
+    expect(store.getSnapshot().snapshot?.latestEventSequence).toBe(0);
     await store.disconnect();
   });
   it('clears transport errors when intentionally disconnecting', async () => {

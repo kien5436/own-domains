@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { NativeApp } from '../../src/web/app/NativeApp';
 import { RuntimeStore } from '../../src/web/features/runtime/runtime-store';
 import type { NativeClient } from '../../src/web/lib/native-client';
-import type { EventEnvelope, StateSnapshot } from '../../src/web/lib/native-protocol';
+import type { EventEnvelope, RuntimeStatus, StateSnapshot } from '../../src/web/lib/native-protocol';
 
 it('manages domains and network through IPC without HTTP and shows stopped truthfully', async () => {
   const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Native management must not use HTTP'));
@@ -276,5 +276,105 @@ it('saves a LAN address change without asking for privileged setup', async () =>
   }));
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.queryByText(/setupRequired|privileged setup/i)).not.toBeInTheDocument();
+  view.unmount();
+});
+
+it('follows tray routing toggles by reconnecting or disconnecting the store', async () => {
+  const state: StateSnapshot = { settings: { schemaVersion: 1, revision: 2, lanAddress: '192.168.1.20', upstreamDns: ['1.1.1.1'], mappings: [] }, runtimeStatus: 'running', desiredRevision: 2, appliedRevision: 2, diagnostics: [], latestEventSequence: 0 };
+  const client: NativeClient = {
+    subscribe: async () => async () => {},
+    request: vi.fn<NativeClient['request']>(async (command) => {
+      if (command.type !== 'snapshot') throw new Error(`Unexpected command: ${command.type}`);
+
+      return { type: 'snapshot', payload: structuredClone(state) };
+    }),
+  };
+  let routingHandler!: (status: 'running' | 'stopped') => void;
+  const store = new RuntimeStore(client);
+
+  const onRoutingChanged = async (handler: (status: RuntimeStatus) => void) => {
+    routingHandler = handler as (status: 'running' | 'stopped') => void;
+
+    return () => {};
+  };
+
+  const view = render(<NativeApp store={store} onStart={async () => {}} onStop={async () => {}} onQuit={async () => {}} onRoutingChanged={onRoutingChanged} />);
+
+  await screen.findByRole('button', { name: 'Stop routing' });
+  routingHandler('stopped');
+  await screen.findByRole('button', { name: 'Start routing' });
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  routingHandler('running');
+  await screen.findByRole('button', { name: 'Stop routing' });
+  view.unmount();
+});
+
+it('syncs the tray label whenever the routing status changes', async () => {
+  let state: StateSnapshot = { settings: { schemaVersion: 1, revision: 2, lanAddress: '192.168.1.20', upstreamDns: ['1.1.1.1'], mappings: [] }, runtimeStatus: 'running', desiredRevision: 2, appliedRevision: 2, diagnostics: [], latestEventSequence: 2 };
+  let emit!: (event: EventEnvelope) => void;
+
+  const client: NativeClient = {
+    subscribe: async (_after, onEvent) => {
+      emit = onEvent;
+
+      return async () => {};
+    },
+    request: vi.fn<NativeClient['request']>(async (command) => {
+      if (command.type !== 'snapshot') throw new Error(`Unexpected command: ${command.type}`);
+
+      return { type: 'snapshot', payload: structuredClone(state) };
+    }),
+  };
+  const synced: RuntimeStatus[] = [];
+
+  const onSyncTray = async (status: RuntimeStatus) => {
+    synced.push(status);
+  };
+
+  const store = new RuntimeStore(client);
+  const view = render(<NativeApp store={store} onStart={async () => {}} onStop={async () => {}} onQuit={async () => {}} onSyncTray={onSyncTray} />);
+
+  await screen.findByRole('button', { name: 'Stop routing' });
+  await waitFor(() => expect(synced).toEqual(['running']));
+  state = { ...state, runtimeStatus: 'stopped', latestEventSequence: 3 };
+  emit({ protocolVersion: 2, sequence: 3, event: { type: 'settingsChanged', payload: { revision: 2 } } });
+  await screen.findByRole('button', { name: 'Start routing' });
+  await waitFor(() => expect(synced).toEqual(['running', 'stopped']));
+  view.unmount();
+});
+
+it('syncs stopped to the tray when the daemon connection drops with a stale snapshot', async () => {
+  const state: StateSnapshot = { settings: { schemaVersion: 1, revision: 2, lanAddress: '192.168.1.20', upstreamDns: ['1.1.1.1'], mappings: [] }, runtimeStatus: 'running', desiredRevision: 2, appliedRevision: 2, diagnostics: [], latestEventSequence: 2 };
+  let disconnect!: (error: unknown) => void;
+
+  const client: NativeClient = {
+    subscribe: async (_after, _onEvent, onDisconnect) => {
+      disconnect = onDisconnect;
+
+      return async () => {};
+    },
+    request: vi.fn<NativeClient['request']>(async (command) => {
+      if (command.type !== 'snapshot') throw new Error(`Unexpected command: ${command.type}`);
+
+      return { type: 'snapshot', payload: structuredClone(state) };
+    }),
+  };
+  const synced: RuntimeStatus[] = [];
+
+  const onSyncTray = async (status: RuntimeStatus) => {
+    synced.push(status);
+  };
+
+  const store = new RuntimeStore(client);
+  const view = render(<NativeApp store={store} onStart={async () => {}} onStop={async () => {}} onQuit={async () => {}} onSyncTray={onSyncTray} />);
+
+  await screen.findByRole('button', { name: 'Stop routing' });
+  await waitFor(() => expect(synced).toEqual(['running']));
+  disconnect({ code: 'unavailable', message: 'daemon unavailable at /tmp/own.sock: No such file or directory (os error 2)' });
+  await screen.findByRole('button', { name: 'Start routing' });
+  await waitFor(() => expect(synced).toEqual(['running', 'stopped']));
+  // The retained snapshot keeps the domain list visible while stopped.
+  await screen.findByText('No domains registered yet.');
+  expect(screen.queryByText(/Connecting to daemon/)).not.toBeInTheDocument();
   view.unmount();
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BookOpen, Info, LayoutDashboard, Play, Power, Settings as SettingsIcon, Square, Stethoscope } from 'lucide-react';
 import { DomainForm } from '../features/domains/DomainForm';
 import { DomainTable } from '../features/domains/DomainTable';
@@ -14,9 +14,9 @@ import { Shell } from './Shell';
 import { useRuntime } from '../features/runtime/use-runtime';
 import { useTheme } from '../features/theme/use-theme';
 import type { RuntimeStore } from '../features/runtime/runtime-store';
-import { errorMessage } from '../lib/native-protocol';
+import { errorMessage, isRoutingActive, type RuntimeStatus } from '../lib/native-protocol';
 
-export function NativeApp({ store, onStart, onStop, onQuit, onError, onShowAbout }: { store: RuntimeStore; onStart: () => Promise<void>; onStop: () => Promise<void>; onQuit: () => Promise<void>; onError?: (handler: (error: unknown) => void) => Promise<() => void>; onShowAbout?: (handler: () => void) => Promise<() => void> }) {
+export function NativeApp({ store, onStart, onStop, onQuit, onError, onShowAbout, onRoutingChanged, onSyncTray }: { store: RuntimeStore; onStart: () => Promise<void>; onStop: () => Promise<void>; onQuit: () => Promise<void>; onError?: (handler: (error: unknown) => void) => Promise<() => void>; onShowAbout?: (handler: () => void) => Promise<() => void>; onRoutingChanged?: (handler: (status: RuntimeStatus) => void) => Promise<() => void>; onSyncTray?: (status: RuntimeStatus) => Promise<void> }) {
   const state = useRuntime(store);
   const { resolved } = useTheme();
   const logoUrl = 'dark' === resolved ? logoDarkUrl : logoLightUrl;
@@ -27,19 +27,41 @@ export function NativeApp({ store, onStart, onStop, onQuit, onError, onShowAbout
     let disposed = false;
     let errorCleanup: (() => void) | undefined;
     let aboutCleanup: (() => void) | undefined;
+    let routingCleanup: (() => void) | undefined;
 
     void onError?.((error) => { if (!disposed) setActionError(errorMessage(error)); }).then((unlisten) => { if (disposed) unlisten(); else errorCleanup = unlisten; }).catch((error) => { if (!disposed) setActionError(errorMessage(error)); });
 
     void onShowAbout?.(() => { if (!disposed) setSection('about'); }).then((unlisten) => { if (disposed) unlisten(); else aboutCleanup = unlisten; }).catch((error) => { if (!disposed) setActionError(errorMessage(error)); });
 
-    return () => { disposed = true; errorCleanup?.(); aboutCleanup?.() };
-  }, [onError, onShowAbout]);
+    // Tray toggles bypass the dashboard buttons, so the store follows them here:
+    // routing back on reconnects, routing off disconnects quietly.
+    void onRoutingChanged?.((status) => { if (!disposed) void (isRoutingActive(status) ? store.connect() : store.disconnect()); }).then((unlisten) => { if (disposed) unlisten(); else routingCleanup = unlisten; }).catch((error) => { if (!disposed) setActionError(errorMessage(error)); });
+
+    return () => { disposed = true; errorCleanup?.(); aboutCleanup?.(); routingCleanup?.() };
+  }, [onError, onShowAbout, onRoutingChanged, store]);
   const [acting, setActing] = useState(false);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const snapshot = state.snapshot;
   const revision = snapshot?.settings.revision ?? 0;
   const busy = state.busy || acting || state.connection !== 'connected';
   const canStop = state.connection === 'connected' && snapshot !== null && snapshot.runtimeStatus !== 'stopped';
+
+  // The tray cannot see CLI start/stop (it bypasses the desktop app), so the
+  // store pushes its converged status there whenever it changes. The backend
+  // ignores repeats, so this stays quiet on re-renders.
+  const syncedTray = useRef<RuntimeStatus | null>(null);
+
+  useEffect(() => {
+    // A retained snapshot plus a dead connection means the daemon went away
+    // (CLI stop); until the first snapshot the tray already shows Start.
+    const status = 'connected' === state.connection && null !== snapshot
+      ? snapshot.runtimeStatus
+      : (null !== syncedTray.current && 'disconnected' === state.connection ? 'stopped' : null);
+
+    if (null === status || status === syncedTray.current) return;
+    syncedTray.current = status;
+    void onSyncTray?.(status).catch(() => { syncedTray.current = null });
+  }, [snapshot, state.connection, onSyncTray]);
 
   async function action(operation: () => Promise<void>) {
     setActionError(''); setActing(true);
@@ -122,7 +144,7 @@ export function NativeApp({ store, onStart, onStop, onQuit, onError, onShowAbout
             onSetTls={(mapping) => store.mutate({ type: 'update', payload: { id: mapping.id, patch: { tls: !mapping.tls }, expected_revision: revision } })}
             onToggle={(mapping) => store.mutate({ type: 'update', payload: { id: mapping.id, patch: { enabled: !mapping.enabled }, expected_revision: revision } })}
             onUpdatePort={(mapping, upstreamPort) => store.mutate({ type: 'update', payload: { id: mapping.id, patch: { upstreamPort }, expected_revision: revision } })} />
-          : <p>Connecting to daemon…</p>}</section>
+          : 'disconnected' === state.connection ? <p>Routing is stopped. Press Start to load your domains.</p> : <p>Connecting to daemon…</p>}</section>
       </div>
     </>;
   }

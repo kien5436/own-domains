@@ -1,8 +1,14 @@
 use own_domains_desktop::bridge::BridgeError;
+use own_domains_desktop::lifecycle::ROUTING_CHANGED_EVENT;
+use own_domains_desktop::lifecycle::SocketChange;
+use own_domains_desktop::lifecycle::socket_file_touched;
+use own_domains_desktop::lifecycle::tray_refresh_needed;
 use own_domains_desktop::lifecycle::{
     ABOUT_MENU_ID, APP_AUTHOR, APP_HOMEPAGE, DesktopLifecycle, LifecycleBackend, QUIT_MENU_ID,
-    SHOW_MENU_ID, WindowActions, about_credits, about_menu_label, app_version, handle_menu_action,
+    ROUTING_MENU_ID, SHOW_MENU_ID, WindowActions, about_credits, about_menu_label, app_version,
+    handle_menu_action, handle_routing_action, is_routing_active, routing_label,
 };
+use own_domains_protocol::RuntimeStatus;
 use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 struct Fake(Arc<Mutex<Vec<&'static str>>>, bool);
@@ -88,6 +94,49 @@ fn about_panel_names_the_author_and_home_page() {
 }
 
 #[test]
+fn routing_changed_event_has_a_stable_name() {
+    assert_eq!(ROUTING_CHANGED_EVENT, "routing-changed");
+}
+
+#[test]
+fn tray_refresh_triggers_only_when_the_routing_label_would_change() {
+    assert!(!tray_refresh_needed(
+        "Stop routing",
+        &RuntimeStatus::Running
+    ));
+    assert!(tray_refresh_needed(
+        "Start routing",
+        &RuntimeStatus::Running
+    ));
+    assert!(tray_refresh_needed("Stop routing", &RuntimeStatus::Stopped));
+    assert!(!tray_refresh_needed(
+        "Start routing",
+        &RuntimeStatus::Stopped
+    ));
+}
+
+#[test]
+fn routing_toggle_labels_reflect_runtime_status() {
+    assert_eq!(ROUTING_MENU_ID, "routing");
+    assert_eq!(routing_label(&RuntimeStatus::Stopped), "Start routing");
+    assert_eq!(routing_label(&RuntimeStatus::Stopping), "Start routing");
+    assert_eq!(routing_label(&RuntimeStatus::Error), "Start routing");
+    assert_eq!(routing_label(&RuntimeStatus::Running), "Stop routing");
+    assert_eq!(routing_label(&RuntimeStatus::Starting), "Stop routing");
+    assert_eq!(routing_label(&RuntimeStatus::Degraded), "Stop routing");
+    assert!(!is_routing_active(&RuntimeStatus::Stopped));
+    assert!(is_routing_active(&RuntimeStatus::Running));
+}
+
+#[test]
+fn routing_action_starts_when_inactive_and_stops_when_active() {
+    let fake = Fake(Default::default(), false);
+    handle_routing_action(fake.clone(), false).unwrap();
+    handle_routing_action(fake.clone(), true).unwrap();
+    assert_eq!(*fake.0.lock().unwrap(), vec!["start", "stop"]);
+}
+
+#[test]
 fn quit_stops_before_exit_and_failed_shutdown_restores_window() {
     for fail in [false, true] {
         let fake = Fake(Default::default(), fail);
@@ -110,4 +159,43 @@ fn quit_stops_before_exit_and_failed_shutdown_restores_window() {
         );
         assert!(!fake.0.lock().unwrap().contains(&"exit") || !fail);
     }
+}
+
+#[test]
+fn socket_touch_detects_only_our_sock_create_or_remove() {
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+
+    let sock = PathBuf::from("/tmp/state/daemon.sock");
+    let other = PathBuf::from("/tmp/state/settings.json");
+    let name = OsStr::new("daemon.sock");
+
+    assert!(socket_file_touched(
+        std::slice::from_ref(&sock),
+        name,
+        SocketChange::Created
+    ));
+    assert!(socket_file_touched(
+        std::slice::from_ref(&sock),
+        name,
+        SocketChange::Removed
+    ));
+    assert!(!socket_file_touched(&[sock], name, SocketChange::Other));
+    assert!(!socket_file_touched(&[other], name, SocketChange::Created));
+    assert!(!socket_file_touched(&[], name, SocketChange::Removed));
+}
+
+#[test]
+fn socket_modify_on_our_sock_also_triggers_a_reprobe() {
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+
+    let sock = PathBuf::from("/tmp/state/daemon.sock");
+    let name = OsStr::new("daemon.sock");
+
+    assert!(socket_file_touched(
+        std::slice::from_ref(&sock),
+        name,
+        SocketChange::Modified
+    ));
 }
