@@ -136,7 +136,8 @@ pnpm run release:preflight
 4. Use **Stop routing**; verify it stops the daemon without quitting the app, then use **Start routing** to restore it. Close the window; verify the tray remains and the daemon still answers. Restore it from the tray and launch a second GUI instance; verify it focuses the existing window.
 5. Run CLI stop while the window is hidden. Verify the daemon exits and the GUI does not restart it while attempting reconnection. Restore the window and use Start routing explicitly to restart.
 6. Use tray Quit or window Quit. Verify successful stop removes the daemon socket before the GUI exits. With an injected failing shutdown backend, verify the window restores and displays a retryable error.
-7. Record platform/version and actual output before claiming native acceptance. The physical-phone section remains manual.
+7. Toggle **Launch at Login** in the tray menu or **Launch at login** in Settings. Verify the OS login item appears (macOS: System Settings → General → Login Items), relaunch with `--autostart` starts hidden to the tray with routing running, and disabling removes the login item. Tray and Settings stay in sync through the shared daemon flag; the tray reconciles against the live OS state on every click. Automated suites cover the toggle persistence, protocol, and launch-detection logic; the live login-item pass is manual. Linux/Windows login-item behavior is pending verification.
+8. Record platform/version and actual output before claiming native acceptance. The physical-phone section remains manual.
 
 ## Current verification limits
 
